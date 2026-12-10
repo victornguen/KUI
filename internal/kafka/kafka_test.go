@@ -83,6 +83,7 @@ func TestRedactHeaders(t *testing.T) {
 		{Key: "Authorization", Value: []byte(jwt)},
 		{Key: "TOKEN", Value: []byte("opaque-secret")},
 		{Key: "source", Value: []byte(jwt)},
+		{Key: "token", Value: []byte("c2VjcmV0.cGFydA.dGFpbA")},
 	}
 
 	redacted := RedactHeaders(headers)
@@ -91,6 +92,7 @@ func TestRedactHeaders(t *testing.T) {
 	assert.Equal(t, kept, string(redacted[1].Value))
 	assert.Equal(t, Redacted, string(redacted[2].Value))
 	assert.Equal(t, jwt, string(redacted[3].Value), "other headers are untouched")
+	assert.Equal(t, Redacted, string(redacted[4].Value), "dotted base64 that is not a JWT is hidden entirely")
 	assert.Equal(t, "Bearer "+jwt, string(headers[0].Value), "the source slice is untouched")
 }
 

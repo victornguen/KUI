@@ -317,9 +317,14 @@ func (a *auth) mac(body string) []byte {
 	return hash.Sum(nil)
 }
 
-// safeRedirect allows only same-origin relative paths.
+// safeRedirect allows only same-origin relative paths. Control characters are
+// rejected too: browsers strip tabs and newlines, so "/\t/evil.com" becomes "//evil.com".
 func safeRedirect(target string) string {
-	if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") || strings.ContainsAny(target, "\\\r\n") {
+	if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") ||
+		strings.ContainsFunc(target, func(char rune) bool { return char < 0x20 || char == 0x7f || char == '\\' }) {
+		return "/"
+	}
+	if parsed, err := url.Parse(target); err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.User != nil {
 		return "/"
 	}
 	return target

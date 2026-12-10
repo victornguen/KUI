@@ -65,6 +65,8 @@ func TestSafeRedirect(t *testing.T) {
 		"//evil.com":                 "/",
 		"/\\evil.com":                "/",
 		"/x\r\nSet-Cookie: a=b":      "/",
+		"/\t/evil.com":               "/",
+		"/\x7f/evil.com":             "/",
 	} {
 		assert.Equal(t, want, safeRedirect(target), target)
 	}

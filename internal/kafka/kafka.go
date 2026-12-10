@@ -6,6 +6,7 @@ package kafka
 import (
 	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -208,15 +209,23 @@ func redactToken(value string) string {
 		prefix, token = value[:len("Bearer ")], value[len("Bearer "):]
 	}
 	parts := strings.Split(token, ".")
-	if len(parts) != 3 || !isBase64URL(parts[0]) || !isBase64URL(parts[1]) || parts[2] == "" {
+	if len(parts) != 3 || parts[2] == "" {
+		return Redacted
+	}
+	var header struct {
+		Alg string `json:"alg"`
+	}
+	var payload map[string]any
+	if !decodeSegment(parts[0], &header) || header.Alg == "" || !decodeSegment(parts[1], &payload) {
 		return Redacted
 	}
 	return prefix + parts[0] + "." + parts[1] + "." + Redacted
 }
 
-func isBase64URL(segment string) bool {
-	_, err := base64.RawURLEncoding.DecodeString(segment)
-	return segment != "" && err == nil
+// decodeSegment reads a base64url JSON object of a JWT.
+func decodeSegment(segment string, target any) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(segment)
+	return err == nil && json.Unmarshal(raw, target) == nil
 }
 
 // ParseTime accepts RFC3339 or unix time in milliseconds.
