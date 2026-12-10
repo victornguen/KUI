@@ -1,0 +1,38 @@
+# KUI configuration. Pass with `kui -config config.yaml` or KUI_CONFIG=config.yaml.
+# ${VAR} in any value is replaced from the environment, keep secrets there.
+
+listen: ":8080"
+
+clusters:
+  - name: local
+    brokers: [localhost:29092]
+
+  - name: production
+    brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
+    tls:
+      enabled: true
+      caFile: /etc/kui/certs/ca.crt # optional: system roots otherwise
+      certFile: /etc/kui/certs/tls.crt # optional: client certificate for mTLS
+      keyFile: /etc/kui/certs/tls.key
+      insecureSkipVerify: false
+    sasl:
+      mechanism: SCRAM-SHA-512 # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512
+      username: kui
+      password: ${KAFKA_PASSWORD}
+
+# Optional OpenID Connect SSO. Without auth.oidc.issuerURL the UI is open.
+auth:
+  sessionSecret: ${KUI_SESSION_SECRET} # 32+ characters, same on every replica
+  sessionTTL: 12h
+  oidc:
+    issuerURL: https://keycloak.example.com/realms/main
+    clientID: kui
+    clientSecret: ${KUI_OIDC_CLIENT_SECRET}
+    redirectURL: https://kui.example.com/auth/callback
+    scopes: [openid, email, profile]
+    # A user is let in when no list is set, or when any list matches.
+    allowedEmails: []
+    allowedEmailDomains: [example.com]
+    allowedGroups: [kafka-users]
+    groupsClaim: groups
+    insecureSkipEmailVerified: false

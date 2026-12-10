@@ -1,0 +1,10 @@
+apiVersion: v2
+name: kui
+description: KUI — a fast, read-only web UI for browsing and searching Kafka topics, with optional OIDC SSO
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords: [kafka, ui, kafka-ui]
+home: https://github.com/victornguen/KUI
+sources:
+  - https://github.com/victornguen/KUI

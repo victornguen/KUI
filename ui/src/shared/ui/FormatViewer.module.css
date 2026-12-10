@@ -1,0 +1,74 @@
+.tree,
+.jwt {
+  font-size: 13px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.root {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-x: auto;
+}
+
+.root summary {
+  cursor: pointer;
+}
+
+.children {
+  margin-left: 18px;
+  border-left: 1px solid #f0f0f0;
+  padding-left: 8px;
+}
+
+.leaf {
+  margin-left: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.key {
+  color: #531dab;
+}
+
+.hint {
+  color: #8c8c8c;
+}
+
+.string {
+  color: #237804;
+}
+
+.number {
+  color: #0958d9;
+}
+
+.literal {
+  color: #ad4e00;
+}
+
+.caption {
+  margin: 8px 0 4px;
+  color: #595959;
+  font-size: 12px;
+}
+
+.code,
+.text {
+  margin: 0;
+  padding: 8px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  background: #fafafa;
+  border-radius: 4px;
+}
+
+.text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

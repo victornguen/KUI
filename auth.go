@@ -1,0 +1,326 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+)
+
+// AuthConfig enables OIDC single sign-on. Without issuerURL the UI is open.
+type AuthConfig struct {
+	OIDC OIDCConfig `yaml:"oidc"`
+	// SessionSecret signs cookies; at least 32 characters, same on every replica.
+	SessionSecret string        `yaml:"sessionSecret"`
+	SessionTTL    time.Duration `yaml:"sessionTTL"`
+}
+
+// OIDCConfig is an OpenID Connect client (Keycloak, Okta, Auth0, Google, Entra ID, Dex, ...).
+type OIDCConfig struct {
+	IssuerURL    string   `yaml:"issuerURL"`
+	ClientID     string   `yaml:"clientID"`
+	ClientSecret string   `yaml:"clientSecret"`
+	RedirectURL  string   `yaml:"redirectURL"`
+	Scopes       []string `yaml:"scopes"`
+	// A user is let in when no allow-list is set, or when any allow-list matches.
+	AllowedEmails       []string `yaml:"allowedEmails"`
+	AllowedEmailDomains []string `yaml:"allowedEmailDomains"`
+	AllowedGroups       []string `yaml:"allowedGroups"`
+	GroupsClaim         string   `yaml:"groupsClaim"`
+	// InsecureSkipEmailVerified trusts emails the IdP does not mark as verified
+	// (Entra ID does not send email_verified).
+	InsecureSkipEmailVerified bool `yaml:"insecureSkipEmailVerified"`
+}
+
+const (
+	sessionCookie = "kui_session"
+	loginCookie   = "kui_login"
+	loginTTL      = 10 * time.Minute
+)
+
+type auth struct {
+	config    OIDCConfig
+	oauth     oauth2.Config
+	verifier  *oidc.IDTokenVerifier
+	logoutURL string
+	secret    []byte
+	ttl       time.Duration
+	secure    bool
+	now       func() time.Time
+}
+
+// session is the signed content of the session cookie.
+type session struct {
+	Email   string `json:"email,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Expires int64  `json:"exp"`
+}
+
+// loginState is the signed content of the cookie that lives during a login.
+type loginState struct {
+	State    string `json:"state"`
+	Nonce    string `json:"nonce"`
+	Verifier string `json:"verifier"`
+	Redirect string `json:"rd"`
+	Expires  int64  `json:"exp"`
+}
+
+func newAuth(ctx context.Context, config AuthConfig) (*auth, error) {
+	result := &auth{config: config.OIDC, secret: []byte(config.SessionSecret), ttl: config.SessionTTL, now: time.Now}
+	if config.OIDC.IssuerURL == "" {
+		return result, nil
+	}
+	switch {
+	case config.OIDC.ClientID == "":
+		return nil, errors.New("oidc.clientID is required")
+	case config.OIDC.RedirectURL == "":
+		return nil, errors.New("oidc.redirectURL is required")
+	case len(config.SessionSecret) < 32:
+		return nil, errors.New("sessionSecret must be at least 32 characters")
+	}
+	redirect, err := url.Parse(config.OIDC.RedirectURL)
+	if err != nil || redirect.Host == "" {
+		return nil, errors.New("oidc.redirectURL must be an absolute URL")
+	}
+	result.secure = redirect.Scheme == "https"
+	if result.ttl <= 0 {
+		result.ttl = 12 * time.Hour
+	}
+	if result.config.GroupsClaim == "" {
+		result.config.GroupsClaim = "groups"
+	}
+	scopes := config.OIDC.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{oidc.ScopeOpenID, "email", "profile"}
+	}
+	provider, err := oidc.NewProvider(ctx, config.OIDC.IssuerURL)
+	if err != nil {
+		return nil, fmt.Errorf("discover %s: %w", config.OIDC.IssuerURL, err)
+	}
+	var discovery struct {
+		EndSession string `json:"end_session_endpoint"`
+	}
+	_ = provider.Claims(&discovery)
+	result.logoutURL = discovery.EndSession
+	result.verifier = provider.Verifier(&oidc.Config{ClientID: config.OIDC.ClientID})
+	result.oauth = oauth2.Config{
+		ClientID:     config.OIDC.ClientID,
+		ClientSecret: config.OIDC.ClientSecret,
+		RedirectURL:  config.OIDC.RedirectURL,
+		Endpoint:     provider.Endpoint(),
+		Scopes:       scopes,
+	}
+	return result, nil
+}
+
+func (a *auth) enabled() bool { return a.verifier != nil }
+
+func (a *auth) register(mux *http.ServeMux) {
+	if !a.enabled() {
+		return
+	}
+	mux.HandleFunc("GET /auth/login", a.login)
+	mux.HandleFunc("GET "+mustPath(a.config.RedirectURL), a.callback)
+	mux.HandleFunc("GET /auth/logout", a.logout)
+}
+
+func mustPath(raw string) string {
+	parsed, _ := url.Parse(raw)
+	return cmpOr(parsed.Path, "/")
+}
+
+// middleware lets authenticated requests through: the API answers 401, pages
+// redirect to the login. Health checks and the login flow stay public.
+func (a *auth) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setSecurityHeaders(w)
+		if !a.enabled() || r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == mustPath(a.config.RedirectURL) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if _, ok := a.session(r); ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusUnauthorized, "login required")
+			return
+		}
+		http.Redirect(w, r, "/auth/login?rd="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+	})
+}
+
+func setSecurityHeaders(w http.ResponseWriter) {
+	headers := w.Header()
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("X-Frame-Options", "DENY")
+	headers.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	headers.Set("Content-Security-Policy", "default-src 'self'; base-uri 'self'; font-src 'self' data:; form-action 'self'; "+
+		"frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'")
+}
+
+func (a *auth) session(r *http.Request) (session, bool) {
+	var result session
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil || !a.decode(cookie.Value, &result) || a.now().Unix() >= result.Expires {
+		return session{}, false
+	}
+	return result, true
+}
+
+func (a *auth) login(w http.ResponseWriter, r *http.Request) {
+	state := loginState{
+		State:    rand.Text(),
+		Nonce:    rand.Text(),
+		Verifier: oauth2.GenerateVerifier(),
+		Redirect: safeRedirect(r.URL.Query().Get("rd")),
+		Expires:  a.now().Add(loginTTL).Unix(),
+	}
+	a.setCookie(w, loginCookie, a.encode(state), loginTTL)
+	target := a.oauth.AuthCodeURL(state.State, oidc.Nonce(state.Nonce), oauth2.S256ChallengeOption(state.Verifier))
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
+	var state loginState
+	cookie, err := r.Cookie(loginCookie)
+	if err != nil || !a.decode(cookie.Value, &state) || a.now().Unix() >= state.Expires {
+		http.Error(w, "login expired, start again at /auth/login", http.StatusBadRequest)
+		return
+	}
+	a.setCookie(w, loginCookie, "", -time.Second)
+	query := r.URL.Query()
+	if message := query.Get("error"); message != "" {
+		http.Error(w, "identity provider: "+message+" "+query.Get("error_description"), http.StatusForbidden)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(state.State)) != 1 {
+		http.Error(w, "invalid state", http.StatusBadRequest)
+		return
+	}
+	token, err := a.oauth.Exchange(r.Context(), query.Get("code"), oauth2.VerifierOption(state.Verifier))
+	if err != nil {
+		http.Error(w, "code exchange failed", http.StatusBadGateway)
+		return
+	}
+	rawID, _ := token.Extra("id_token").(string)
+	idToken, err := a.verifier.Verify(r.Context(), rawID)
+	if err != nil || subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(state.Nonce)) != 1 {
+		http.Error(w, "invalid ID token", http.StatusBadRequest)
+		return
+	}
+	var claims map[string]any
+	if err := idToken.Claims(&claims); err != nil {
+		http.Error(w, "invalid ID token claims", http.StatusBadRequest)
+		return
+	}
+	user, ok := a.authorize(claims)
+	if !ok {
+		http.Error(w, "access denied for "+user.Email, http.StatusForbidden)
+		return
+	}
+	user.Expires = a.now().Add(a.ttl).Unix()
+	a.setCookie(w, sessionCookie, a.encode(user), a.ttl)
+	http.Redirect(w, r, state.Redirect, http.StatusFound)
+}
+
+// authorize applies the allow-lists to ID token claims.
+func (a *auth) authorize(claims map[string]any) (session, bool) {
+	email, _ := claims["email"].(string)
+	name, _ := claims["name"].(string)
+	user := session{Email: email, Name: name}
+	config := a.config
+	if len(config.AllowedEmails) == 0 && len(config.AllowedEmailDomains) == 0 && len(config.AllowedGroups) == 0 {
+		return user, true
+	}
+	verified, _ := claims["email_verified"].(bool)
+	if email != "" && (verified || config.InsecureSkipEmailVerified) {
+		lower := strings.ToLower(email)
+		if slices.ContainsFunc(config.AllowedEmails, func(allowed string) bool { return strings.EqualFold(allowed, lower) }) {
+			return user, true
+		}
+		if at := strings.LastIndex(lower, "@"); at >= 0 && slices.ContainsFunc(config.AllowedEmailDomains, func(domain string) bool {
+			return strings.EqualFold(strings.TrimPrefix(domain, "@"), lower[at+1:])
+		}) {
+			return user, true
+		}
+	}
+	groups, _ := claims[config.GroupsClaim].([]any)
+	for _, group := range groups {
+		if name, ok := group.(string); ok && slices.Contains(config.AllowedGroups, name) {
+			return user, true
+		}
+	}
+	return user, false
+}
+
+func (a *auth) logout(w http.ResponseWriter, r *http.Request) {
+	a.setCookie(w, sessionCookie, "", -time.Second)
+	if a.logoutURL == "" {
+		_, _ = w.Write([]byte("Logged out."))
+		return
+	}
+	target, err := url.Parse(a.logoutURL)
+	if err != nil {
+		http.Error(w, "invalid end_session_endpoint", http.StatusBadGateway)
+		return
+	}
+	query := target.Query()
+	query.Set("client_id", a.config.ClientID)
+	target.RawQuery = query.Encode()
+	http.Redirect(w, r, target.String(), http.StatusFound)
+}
+
+func (a *auth) setCookie(w http.ResponseWriter, name, value string, ttl time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: value, Path: "/", MaxAge: int(ttl.Seconds()),
+		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// encode signs JSON with HMAC-SHA256: base64(json) "." base64(mac).
+func (a *auth) encode(value any) string {
+	payload, _ := json.Marshal(value)
+	body := base64.RawURLEncoding.EncodeToString(payload)
+	return body + "." + base64.RawURLEncoding.EncodeToString(a.mac(body))
+}
+
+func (a *auth) decode(cookie string, target any) bool {
+	body, signature, ok := strings.Cut(cookie, ".")
+	if !ok {
+		return false
+	}
+	mac, err := base64.RawURLEncoding.DecodeString(signature)
+	if err != nil || !hmac.Equal(mac, a.mac(body)) {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(body)
+	return err == nil && json.Unmarshal(payload, target) == nil
+}
+
+func (a *auth) mac(body string) []byte {
+	hash := hmac.New(sha256.New, a.secret)
+	hash.Write([]byte(body))
+	return hash.Sum(nil)
+}
+
+// safeRedirect allows only same-origin relative paths.
+func safeRedirect(target string) string {
+	if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") || strings.ContainsAny(target, "\\\r\n") {
+		return "/"
+	}
+	return target
+}

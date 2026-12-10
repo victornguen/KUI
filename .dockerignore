@@ -1,0 +1,6 @@
+.git
+.github
+charts
+ui/node_modules
+ui/dist
+*_test.go

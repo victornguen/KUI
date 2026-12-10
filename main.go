@@ -1,0 +1,146 @@
+// Command kui is a read-only web UI for browsing and searching Kafka topics.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/victornguen/KUI/internal/kafka"
+)
+
+// Config is the YAML configuration. ${VAR} references are expanded from the
+// environment, so secrets can stay out of the file.
+type Config struct {
+	Listen    string                `yaml:"listen"`
+	StaticDir string                `yaml:"staticDir"`
+	Clusters  []kafka.ClusterConfig `yaml:"clusters"`
+	Auth      AuthConfig            `yaml:"auth"`
+}
+
+func loadConfig(path string) (Config, error) {
+	config := Config{Listen: ":8080", StaticDir: "ui/dist"}
+	if path != "" {
+		raw, err := os.ReadFile(path) //nolint:gosec // G304: the operator chooses the config path.
+		if err != nil {
+			return config, err
+		}
+		var document yaml.Node
+		if err := yaml.Unmarshal(raw, &document); err != nil {
+			return config, fmt.Errorf("parse %s: %w", path, err)
+		}
+		expandEnv(&document)
+		if err := document.Decode(&config); err != nil {
+			return config, fmt.Errorf("parse %s: %w", path, err)
+		}
+	}
+	// Quick start without a file: KUI_BROKERS=host:9092,host2:9092 defines one cluster.
+	if brokers := os.Getenv("KUI_BROKERS"); brokers != "" {
+		config.Clusters = append(config.Clusters, kafka.ClusterConfig{
+			Name:    cmpOr(os.Getenv("KUI_CLUSTER_NAME"), "default"),
+			Brokers: strings.Split(brokers, ","),
+		})
+	}
+	config.Listen = cmpOr(os.Getenv("KUI_LISTEN"), config.Listen)
+	config.StaticDir = cmpOr(os.Getenv("KUI_STATIC_DIR"), config.StaticDir)
+	if len(config.Clusters) == 0 {
+		return config, errors.New("no clusters configured: set clusters in the config file or KUI_BROKERS")
+	}
+	return config, nil
+}
+
+// expandEnv replaces ${VAR} in scalar values after parsing, so a secret with
+// YAML-special characters cannot change the document structure.
+func expandEnv(node *yaml.Node) {
+	if node.Kind == yaml.ScalarNode {
+		node.Value = os.ExpandEnv(node.Value)
+	}
+	for _, child := range node.Content {
+		expandEnv(child)
+	}
+}
+
+func cmpOr(value, fallback string) string {
+	if value != "" {
+		return value
+	}
+	return fallback
+}
+
+func main() {
+	configPath := flag.String("config", os.Getenv("KUI_CONFIG"), "path to the YAML config (env KUI_CONFIG)")
+	flag.Parse()
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(*configPath, logger); err != nil {
+		logger.Error("kui stopped", slog.Any("error", err))
+		os.Exit(1)
+	}
+}
+
+func run(configPath string, logger *slog.Logger) error {
+	config, err := loadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	clusters, err := kafka.New(config.Clusters...)
+	if err != nil {
+		return err
+	}
+	defer clusters.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	auth, err := newAuth(ctx, config.Auth)
+	if err != nil {
+		return fmt.Errorf("auth: %w", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	(&api{clusters: clusters, auth: auth, logger: logger}).register(mux)
+	auth.register(mux)
+	mux.Handle("/", spa(config.StaticDir))
+
+	server := &http.Server{Addr: config.Listen, Handler: auth.middleware(mux), ReadHeaderTimeout: 10 * time.Second}
+	errs := make(chan error, 1)
+	go func() { errs <- server.ListenAndServe() }()
+	logger.Info("kui started", slog.String("listen", config.Listen), slog.Any("clusters", clusters.Names()), slog.Bool("sso", auth.enabled()))
+
+	select {
+	case err := <-errs:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return server.Shutdown(shutdown)
+}
+
+// spa serves the built UI and falls back to index.html for client-side routes.
+func spa(dir string) http.Handler {
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := filepath.Join(dir, filepath.FromSlash(filepath.Clean("/"+r.URL.Path)))
+		if info, err := os.Stat(path); err != nil || info.IsDir() {
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFile(w, r, filepath.Join(dir, "index.html"))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		files.ServeHTTP(w, r)
+	})
+}

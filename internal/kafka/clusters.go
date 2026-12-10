@@ -1,0 +1,359 @@
+// Package kafka reads Kafka cluster records via franz-go.
+//
+// Reads are always group-less: a separate short-lived client fetches exact
+// partition offsets, never joins a consumer group and never commits offsets.
+package kafka
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/sasl/plain"
+	"github.com/twmb/franz-go/pkg/sasl/scram"
+)
+
+const (
+	clientID         = "kui"
+	operationTimeout = 10 * time.Second
+	readTimeout      = 5 * time.Second
+	searchTimeout    = 15 * time.Second
+)
+
+// ClusterConfig is the connection to one cluster.
+type ClusterConfig struct {
+	Name    string      `yaml:"name"`
+	Brokers []string    `yaml:"brokers"`
+	TLS     *TLSConfig  `yaml:"tls"`
+	SASL    *SASLConfig `yaml:"sasl"`
+}
+
+// TLSConfig enables TLS. All files are optional: without CAFile the system
+// roots are used, CertFile+KeyFile enable mTLS.
+type TLSConfig struct {
+	Enabled            bool   `yaml:"enabled"`
+	CAFile             string `yaml:"caFile"`
+	CertFile           string `yaml:"certFile"`
+	KeyFile            string `yaml:"keyFile"`
+	InsecureSkipVerify bool   `yaml:"insecureSkipVerify"`
+}
+
+// SASLConfig is SASL authentication: PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512.
+type SASLConfig struct {
+	Mechanism string `yaml:"mechanism"`
+	Username  string `yaml:"username"`
+	Password  string `yaml:"password"`
+}
+
+type cluster struct {
+	options []kgo.Opt
+	client  *kgo.Client
+	admin   *kadm.Client
+}
+
+// Clusters holds long-lived clients of the configured clusters. The
+// constructor does no network I/O: franz-go connects on the first request.
+type Clusters struct {
+	names    []string
+	clusters map[string]*cluster
+}
+
+// New creates the cluster clients.
+func New(configs ...ClusterConfig) (*Clusters, error) {
+	result := &Clusters{clusters: make(map[string]*cluster, len(configs))}
+	for _, config := range configs {
+		options, err := clientOptions(config)
+		if err == nil && result.clusters[config.Name] != nil {
+			err = errors.New("duplicate cluster name")
+		}
+		var client *kgo.Client
+		if err == nil {
+			client, err = kgo.NewClient(options...)
+		}
+		if err != nil {
+			result.Close()
+			return nil, fmt.Errorf("kafka cluster %q: %w", config.Name, err)
+		}
+		result.names = append(result.names, config.Name)
+		result.clusters[config.Name] = &cluster{options: options, client: client, admin: kadm.NewClient(client)}
+	}
+	return result, nil
+}
+
+func clientOptions(config ClusterConfig) ([]kgo.Opt, error) {
+	if config.Name == "" {
+		return nil, errors.New("name is required")
+	}
+	if len(config.Brokers) == 0 {
+		return nil, errors.New("brokers are required")
+	}
+	options := []kgo.Opt{kgo.SeedBrokers(config.Brokers...), kgo.ClientID(clientID)}
+	if config.TLS != nil && config.TLS.Enabled {
+		tlsConfig, err := loadTLS(*config.TLS)
+		if err != nil {
+			return nil, err
+		}
+		options = append(options, kgo.DialTLSConfig(tlsConfig))
+	}
+	if config.SASL != nil && config.SASL.Mechanism != "" {
+		auth := config.SASL
+		switch strings.ToUpper(auth.Mechanism) {
+		case "PLAIN":
+			options = append(options, kgo.SASL(plain.Auth{User: auth.Username, Pass: auth.Password}.AsMechanism()))
+		case "SCRAM-SHA-256":
+			options = append(options, kgo.SASL(scram.Auth{User: auth.Username, Pass: auth.Password}.AsSha256Mechanism()))
+		case "SCRAM-SHA-512":
+			options = append(options, kgo.SASL(scram.Auth{User: auth.Username, Pass: auth.Password}.AsSha512Mechanism()))
+		default:
+			return nil, fmt.Errorf("unsupported SASL mechanism %q", auth.Mechanism)
+		}
+	}
+	return options, nil
+}
+
+func loadTLS(config TLSConfig) (*tls.Config, error) {
+	//nolint:gosec // G402: opt-in via insecureSkipVerify for self-signed brokers.
+	result := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: config.InsecureSkipVerify}
+	if config.CAFile != "" {
+		ca, err := os.ReadFile(config.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read CA: %w", err)
+		}
+		result.RootCAs = x509.NewCertPool()
+		if !result.RootCAs.AppendCertsFromPEM(ca) {
+			return nil, errors.New("parse CA: no PEM certificates")
+		}
+	}
+	if config.CertFile != "" || config.KeyFile != "" {
+		pair, err := tls.LoadX509KeyPair(config.CertFile, config.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load client certificate: %w", err)
+		}
+		result.Certificates = []tls.Certificate{pair}
+	}
+	return result, nil
+}
+
+// Names returns the configured clusters in configuration order.
+func (c *Clusters) Names() []string { return slices.Clone(c.names) }
+
+// Close closes the long-lived clients.
+func (c *Clusters) Close() {
+	for _, cluster := range c.clusters {
+		cluster.client.Close()
+	}
+}
+
+// Topics returns the cluster topics with partition bounds, sorted by name.
+func (c *Clusters) Topics(ctx context.Context, name string) ([]Topic, error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+
+	details, err := cluster.admin.ListTopicsWithInternal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	starts, ends, err := cluster.bounds(ctx, details.Names()...)
+	if err != nil {
+		return nil, err
+	}
+	topics := make([]Topic, 0, len(details))
+	for _, detail := range details.Sorted() {
+		topic := Topic{Name: detail.Topic, Internal: detail.IsInternal, Partitions: []Partition{}}
+		for _, partition := range detail.Partitions.Sorted() {
+			low, _ := starts.Lookup(detail.Topic, partition.Partition)
+			high, _ := ends.Lookup(detail.Topic, partition.Partition)
+			topic.Partitions = append(topic.Partitions, Partition{ID: partition.Partition, Low: low.Offset, High: high.Offset})
+		}
+		topics = append(topics, topic)
+	}
+	return topics, nil
+}
+
+// Read reads records up to the high watermark taken at the start of the
+// request and keeps those accepted by query.Match. With Match the search stops
+// once query.Limit matches are found; from the end it goes in rounds from newer
+// records to older ones. An exhausted budget is not an error: what was found is
+// returned with Complete=false.
+func (c *Clusters) Read(ctx context.Context, name string, query Query) (ReadResult, error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	windows, err := cluster.plan(ctx, query)
+	if err != nil {
+		return ReadResult{}, err
+	}
+
+	searching := query.Match != nil
+	budget := readTimeout
+	if searching {
+		budget = searchTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	result := ReadResult{Records: []Record{}, Complete: true}
+	var found int64
+	for _, round := range Rounds(windows, query.From, searching) {
+		// A round from the end is read fully: inside it records go oldest to newest.
+		stopEarly := searching && query.From != FromEnd
+		done, err := cluster.scan(ctx, query.Topic, round, func(record Record) bool {
+			result.Scanned++
+			if searching && !query.Match(record) {
+				return true
+			}
+			found++
+			result.Records = Keep(append(result.Records, record), query.From, query.Limit)
+			return !stopEarly || found < query.Limit
+		})
+		if err != nil {
+			return ReadResult{}, err
+		}
+		if searching && found >= query.Limit {
+			result.LimitReached = true
+			break
+		}
+		if !done {
+			result.Complete = false
+			break
+		}
+	}
+	result.Records = Arrange(result.Records, query.From, query.Limit)
+	return result, nil
+}
+
+// scan reads partition spans with a group-less client. visit=false stops
+// reading. done=false: the context expired before the spans were read.
+func (c *cluster) scan(ctx context.Context, topic string, spans map[int32]Span, visit func(Record) bool) (bool, error) {
+	if len(spans) == 0 {
+		return true, nil
+	}
+	offsets := make(map[int32]kgo.Offset, len(spans))
+	stops := make(map[int32]int64, len(spans))
+	for id, span := range spans {
+		offsets[id] = kgo.NewOffset().At(span.Start)
+		stops[id] = span.Stop
+	}
+	options := append(slices.Clone(c.options), kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: offsets}))
+	consumer, err := kgo.NewClient(options...)
+	if err != nil {
+		return false, err
+	}
+	defer consumer.Close()
+
+	stopped := false
+	for len(stops) > 0 && !stopped && ctx.Err() == nil {
+		fetches := consumer.PollFetches(ctx)
+		for _, fetchErr := range fetches.Errors() {
+			if ctx.Err() == nil {
+				return false, fetchErr.Err
+			}
+		}
+		fetches.EachRecord(func(record *kgo.Record) {
+			stop, pending := stops[record.Partition]
+			if stopped || !pending || record.Offset >= stop {
+				return
+			}
+			if record.Offset >= stop-1 {
+				delete(stops, record.Partition)
+			}
+			stopped = !visit(toRecord(record))
+		})
+	}
+	return stopped || len(stops) == 0, nil
+}
+
+func (c *Clusters) get(name string) (*cluster, error) {
+	cluster, ok := c.clusters[name]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return cluster, nil
+}
+
+func (c *cluster) bounds(ctx context.Context, topics ...string) (starts, ends kadm.ListedOffsets, err error) {
+	if starts, err = c.admin.ListStartOffsets(ctx, topics...); err != nil {
+		return nil, nil, err
+	}
+	if ends, err = c.admin.ListEndOffsets(ctx, topics...); err != nil {
+		return nil, nil, err
+	}
+	return starts, ends, nil
+}
+
+// plan computes the read windows of non-empty partitions.
+func (c *cluster) plan(ctx context.Context, query Query) (map[int32]Span, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+
+	starts, ends, err := c.bounds(ctx, query.Topic)
+	if err != nil {
+		return nil, err
+	}
+	partitions, ok := ends[query.Topic]
+	if _, unknown := partitions[-1]; !ok || unknown {
+		return nil, ErrNotFound
+	}
+	var after kadm.ListedOffsets
+	if query.From == FromTimestamp {
+		if after, err = c.admin.ListOffsetsAfterMilli(ctx, query.Timestamp.UnixMilli(), query.Topic); err != nil {
+			return nil, err
+		}
+	}
+
+	windows := map[int32]Span{}
+	found := false
+	for id, end := range partitions {
+		if query.Partition != AllPartitions && id != query.Partition {
+			continue
+		}
+		found = true
+		if end.Err != nil {
+			return nil, end.Err
+		}
+		low, _ := starts.Lookup(query.Topic, id)
+		requested := query.Offset
+		if query.From == FromTimestamp {
+			requested = end.Offset
+			if listed, ok := after.Lookup(query.Topic, id); ok && listed.Err == nil && listed.Offset >= 0 {
+				requested = listed.Offset
+			}
+		}
+		start, stop := Window(Partition{ID: id, Low: low.Offset, High: end.Offset}, query.From, requested, query.Depth())
+		if start < stop {
+			windows[id] = Span{Start: start, Stop: stop}
+		}
+	}
+	if !found {
+		return nil, ErrNotFound
+	}
+	return windows, nil
+}
+
+func toRecord(record *kgo.Record) Record {
+	headers := make([]Header, 0, len(record.Headers))
+	for _, header := range record.Headers {
+		headers = append(headers, Header{Key: header.Key, Value: header.Value})
+	}
+	return Record{
+		Partition: record.Partition,
+		Offset:    record.Offset,
+		Timestamp: record.Timestamp,
+		Key:       record.Key,
+		Value:     record.Value,
+		Headers:   headers,
+	}
+}

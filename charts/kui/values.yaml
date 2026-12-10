@@ -1,0 +1,100 @@
+image:
+  repository: docker.io/notnu11/kui
+  # Defaults to the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+replicaCount: 1
+
+# Kafka clusters shown in the UI. ${VAR} references are expanded from the container
+# environment, so keep secrets in `env` (secretKeyRef) and reference them here.
+clusters:
+  - name: local
+    brokers:
+      - kafka:9092
+    # tls:
+    #   enabled: true
+    #   caFile: /etc/kui/certs/ca.crt        # optional, system roots otherwise
+    #   certFile: /etc/kui/certs/tls.crt     # optional, for mTLS
+    #   keyFile: /etc/kui/certs/tls.key
+    #   insecureSkipVerify: false
+    # sasl:
+    #   mechanism: SCRAM-SHA-512             # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512
+    #   username: kui
+    #   password: ${KAFKA_PASSWORD}
+
+# OpenID Connect single sign-on (Keycloak, Okta, Auth0, Google, Entra ID, Dex, ...).
+# Without it anyone who reaches the service can read every topic.
+sso:
+  enabled: false
+  issuerURL: ""            # e.g. https://keycloak.example.com/realms/main
+  clientID: ""
+  clientSecret: ""         # ignored when existingSecret is set
+  # Must be registered at the IdP; the path is served by KUI.
+  redirectURL: ""          # e.g. https://kui.example.com/auth/callback
+  scopes: [openid, email, profile]
+  # A user is let in when no list is set, or when any list matches.
+  allowedEmails: []
+  allowedEmailDomains: []
+  allowedGroups: []
+  groupsClaim: groups
+  # Entra ID does not send email_verified; set true to trust its emails.
+  insecureSkipEmailVerified: false
+  sessionTTL: 12h
+  # Secret with keys `client-secret` and `session-secret` (32+ chars).
+  # Without it the chart creates one and keeps the generated session secret across
+  # upgrades via `lookup`. Argo CD and `helm template` cannot use lookup, so the secret
+  # would change on every render and log everyone out: set existingSecret there.
+  existingSecret: ""
+
+env: []
+#  - name: KAFKA_PASSWORD
+#    valueFrom:
+#      secretKeyRef: {name: kafka-credentials, key: password}
+envFrom: []
+
+# For TLS certificates, e.g. a Secret mounted at /etc/kui/certs.
+extraVolumes: []
+extraVolumeMounts: []
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: kui.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: kui-tls
+  #    hosts: [kui.example.com]
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 512Mi
+
+podAnnotations: {}
+podLabels: {}
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+nodeSelector: {}
+tolerations: []
+affinity: {}

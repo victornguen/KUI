@@ -1,0 +1,24 @@
+.shell {
+  min-height: 100vh;
+}
+
+.header {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+}
+
+.brand {
+  color: var(--ant-color-text-light-solid);
+  font-weight: 600;
+  font-size: 18px;
+  white-space: nowrap;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.content {
+  padding: 24px;
+}

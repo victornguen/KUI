@@ -1,0 +1,14 @@
+KUI is installed.
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+  Open: http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "kui.fullname" . }} 8080:{{ .Values.service.port }}
+  Open: http://localhost:8080
+{{- end }}
+{{- if not .Values.sso.enabled }}
+
+WARNING: SSO is disabled, anyone who can reach the service can read every topic.
+Set sso.enabled=true (see values.yaml) or keep the service private.
+{{- end }}
