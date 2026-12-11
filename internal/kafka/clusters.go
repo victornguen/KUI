@@ -6,11 +6,8 @@ package kafka
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +17,9 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
+
+	"github.com/victornguen/KUI/internal/schema"
+	"github.com/victornguen/KUI/internal/tlsconfig"
 )
 
 const (
@@ -38,17 +38,13 @@ type ClusterConfig struct {
 	// ReadOnly disables every change: producing, topics, offsets, schemas,
 	// connectors, ACLs and users.
 	ReadOnly bool `yaml:"readOnly"`
+	// SchemaRegistry decodes Avro, Protobuf and JSON Schema messages and
+	// enables the schema browser.
+	SchemaRegistry *schema.Config `yaml:"schemaRegistry"`
 }
 
-// TLSConfig enables TLS. All files are optional: without CAFile the system
-// roots are used, CertFile+KeyFile enable mTLS.
-type TLSConfig struct {
-	Enabled            bool   `yaml:"enabled"`
-	CAFile             string `yaml:"caFile"`
-	CertFile           string `yaml:"certFile"`
-	KeyFile            string `yaml:"keyFile"`
-	InsecureSkipVerify bool   `yaml:"insecureSkipVerify"`
-}
+// TLSConfig enables TLS to the brokers.
+type TLSConfig = tlsconfig.Config
 
 // SASLConfig is SASL authentication: PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512.
 type SASLConfig struct {
@@ -59,6 +55,7 @@ type SASLConfig struct {
 
 type cluster struct {
 	readOnly bool
+	registry *schema.Registry
 	options  []kgo.Opt
 	client   *kgo.Client
 	admin    *kadm.Client
@@ -80,6 +77,10 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 		if err == nil && result.clusters[config.Name] != nil {
 			err = errors.New("duplicate cluster name")
 		}
+		var registry *schema.Registry
+		if err == nil && config.SchemaRegistry != nil {
+			registry, err = schema.New(*config.SchemaRegistry)
+		}
 		var client *kgo.Client
 		if err == nil {
 			client, err = kgo.NewClient(options...)
@@ -89,7 +90,7 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 			return nil, fmt.Errorf("kafka cluster %q: %w", config.Name, err)
 		}
 		result.names = append(result.names, config.Name)
-		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, options: options, client: client, admin: kadm.NewClient(client)}
+		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, options: options, client: client, admin: kadm.NewClient(client)}
 	}
 	return result, nil
 }
@@ -103,7 +104,7 @@ func clientOptions(config ClusterConfig) ([]kgo.Opt, error) {
 	}
 	options := []kgo.Opt{kgo.SeedBrokers(config.Brokers...), kgo.ClientID(clientID)}
 	if config.TLS != nil && config.TLS.Enabled {
-		tlsConfig, err := loadTLS(*config.TLS)
+		tlsConfig, err := tlsconfig.Load(*config.TLS)
 		if err != nil {
 			return nil, err
 		}
@@ -123,29 +124,6 @@ func clientOptions(config ClusterConfig) ([]kgo.Opt, error) {
 		}
 	}
 	return options, nil
-}
-
-func loadTLS(config TLSConfig) (*tls.Config, error) {
-	//nolint:gosec // G402: opt-in via insecureSkipVerify for self-signed brokers.
-	result := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: config.InsecureSkipVerify}
-	if config.CAFile != "" {
-		ca, err := os.ReadFile(config.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("read CA: %w", err)
-		}
-		result.RootCAs = x509.NewCertPool()
-		if !result.RootCAs.AppendCertsFromPEM(ca) {
-			return nil, errors.New("parse CA: no PEM certificates")
-		}
-	}
-	if config.CertFile != "" || config.KeyFile != "" {
-		pair, err := tls.LoadX509KeyPair(config.CertFile, config.KeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("load client certificate: %w", err)
-		}
-		result.Certificates = []tls.Certificate{pair}
-	}
-	return result, nil
 }
 
 // Names returns the configured clusters in configuration order.
@@ -250,7 +228,7 @@ func (c *Clusters) Read(ctx context.Context, name string, query Query) (ReadResu
 		// A round from the end is read fully: inside it records go oldest to newest.
 		stopEarly := searching && query.From != FromEnd
 		done, err := cluster.scan(ctx, query.Topic, round, func(record Record) bool {
-			record = c.masker.Apply(record)
+			record = c.prepare(ctx, cluster, record)
 			result.Scanned++
 			if searching && !query.Match(record) {
 				return true
@@ -403,6 +381,31 @@ func (c *cluster) partitionExists(ctx context.Context, topic string, partition i
 	return nil
 }
 
+// ErrNoRegistry: the cluster has no schemaRegistry configured.
+var ErrNoRegistry = errors.New("kafka: this cluster has no schema registry configured")
+
+// Registry returns the cluster's Schema Registry.
+func (c *Clusters) Registry(name string) (*schema.Registry, error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return nil, err
+	}
+	if cluster.registry == nil {
+		return nil, ErrNoRegistry
+	}
+	return cluster.registry, nil
+}
+
+// prepare decodes schema-encoded keys and values to JSON, then masks: masking
+// must see the decoded fields.
+func (c *Clusters) prepare(ctx context.Context, cluster *cluster, record Record) Record {
+	if cluster.registry != nil {
+		record.Key, record.KeySchema = cluster.registry.Decode(ctx, record.Key)
+		record.Value, record.ValueSchema = cluster.registry.Decode(ctx, record.Value)
+	}
+	return c.masker.Apply(record)
+}
+
 func (c *Clusters) get(name string) (*cluster, error) {
 	cluster, ok := c.clusters[name]
 	if !ok {
@@ -532,7 +535,7 @@ func (c *Clusters) Tail(ctx context.Context, name, topic string, partition int32
 			}
 			fetches.EachRecord(func(record *kgo.Record) {
 				select {
-				case out <- c.masker.Apply(toRecord(record)):
+				case out <- c.prepare(ctx, cluster, toRecord(record)):
 				case <-ctx.Done():
 				}
 			})

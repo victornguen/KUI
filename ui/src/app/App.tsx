@@ -8,6 +8,8 @@ import { TopicsPage } from './kafka/TopicsPage';
 import { AppLayout } from './layout/AppLayout';
 import { ClusterLayout, FirstCluster } from './layout/ClusterLayout';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { SchemasPage } from './schemas/SchemasPage';
+import { SubjectPage } from './schemas/SubjectPage';
 
 /** Links from before version 0.2 keep working. */
 function LegacyTopic() {
@@ -30,6 +32,8 @@ export function App() {
           <Route path="topics/:topic" element={<TopicPage />} />
           <Route path="groups" element={<GroupsPage />} />
           <Route path="groups/:group" element={<GroupPage />} />
+          <Route path="schemas" element={<SchemasPage />} />
+          <Route path="schemas/:subject" element={<SubjectPage />} />
         </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>

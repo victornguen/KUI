@@ -14,6 +14,7 @@ export function useClusters() {
 export function useCluster() {
   const { cluster = '' } = useParams();
   const clusters = useClusters();
-  const role = clusters.data?.find((item) => item.name === cluster)?.role ?? 'viewer';
-  return { cluster, role, can: (need: Role) => RANK[role] >= RANK[need] };
+  const info = clusters.data?.find((item) => item.name === cluster);
+  const role = info?.role ?? 'viewer';
+  return { cluster, role, info, can: (need: Role) => RANK[role] >= RANK[need] };
 }

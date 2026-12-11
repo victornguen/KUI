@@ -10,7 +10,21 @@ import {
   EditOutlined,
 } from '@ant-design/icons';
 import { useList } from '@refinedev/core';
-import { Alert, Badge, Button, Form, Input, InputNumber, Select, Space, Table, Tabs, Tooltip, Typography } from 'antd';
+import {
+  Alert,
+  Badge,
+  Button,
+  Form,
+  Input,
+  InputNumber,
+  Select,
+  Space,
+  Table,
+  Tabs,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
@@ -18,7 +32,7 @@ import { z } from 'zod';
 import { detectPayload, previewOf } from '@/shared/format/detect';
 import { FormatViewer } from '@/shared/ui/FormatViewer';
 
-import type { KafkaMessage } from '../api/schemas';
+import type { KafkaMessage, SchemaRef } from '../api/schemas';
 import { SearchPanel } from './SearchPanel';
 import { useLiveTail } from './useLiveTail';
 import {
@@ -99,9 +113,29 @@ interface RowDetailsProps {
   onFilterHeader: (key: string, value: string) => void;
 }
 
+function SchemaTag({ label, schema }: { label: string; schema: SchemaRef | undefined }) {
+  if (!schema) return null;
+  const text = `${label}: ${schema.subject ?? `schema ${String(schema.id)}`}`;
+  return schema.error ? (
+    <Tooltip title={schema.error}>
+      <Tag color="error">{`${text}, not decoded`}</Tag>
+    </Tooltip>
+  ) : (
+    <Tooltip title={`Decoded from ${schema.type ?? ''} with schema ID ${String(schema.id)}`}>
+      <Tag color="blue">{text}</Tag>
+    </Tooltip>
+  );
+}
+
 function RowDetails({ message, onFilterHeader }: RowDetailsProps) {
   return (
     <Tabs
+      tabBarExtraContent={
+        <Space size={0}>
+          <SchemaTag label="Key" schema={message.keySchema} />
+          <SchemaTag label="Value" schema={message.valueSchema} />
+        </Space>
+      }
       items={[
         { key: 'value', label: 'Value', children: <FormatViewer value={detectPayload(message.value)} /> },
         {
@@ -425,14 +459,20 @@ export function MessagesView({ cluster, topic, partitionIds, canProduce, onResen
                     const isBinary =
                       (message.key?.base64 !== undefined && message.key.text === undefined) ||
                       (message.value?.base64 !== undefined && message.value.text === undefined);
+                    const isDecoded = Boolean(message.keySchema ?? message.valueSchema);
+                    const resendBlocked = isDecoded
+                      ? 'Decoded with a schema, so it would be sent as plain JSON: use Copy'
+                      : isBinary
+                        ? 'Binary data cannot be edited: use Copy'
+                        : null;
                     return (
                       <Space size={4}>
-                        <Tooltip title={isBinary ? 'Binary data cannot be edited: use Copy' : 'Edit and send again'}>
+                        <Tooltip title={resendBlocked ?? 'Edit and send again'}>
                           <Button
                             size="small"
                             aria-label="Edit and resend"
                             icon={<EditOutlined />}
-                            disabled={isBinary}
+                            disabled={resendBlocked !== null}
                             onClick={() => {
                               onResend(message);
                             }}

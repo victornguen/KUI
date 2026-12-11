@@ -18,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/victornguen/KUI/internal/kafka"
+	"github.com/victornguen/KUI/internal/schema"
 )
 
 // Config is the YAML configuration. ${VAR} references are expanded from the
@@ -49,10 +50,14 @@ func loadConfig(path string) (Config, error) {
 	}
 	// Quick start without a file: KUI_BROKERS=host:9092,host2:9092 defines one cluster.
 	if brokers := os.Getenv("KUI_BROKERS"); brokers != "" {
-		config.Clusters = append(config.Clusters, kafka.ClusterConfig{
+		cluster := kafka.ClusterConfig{
 			Name:    cmpOr(os.Getenv("KUI_CLUSTER_NAME"), "default"),
 			Brokers: strings.Split(brokers, ","),
-		})
+		}
+		if url := os.Getenv("KUI_SCHEMA_REGISTRY_URL"); url != "" {
+			cluster.SchemaRegistry = &schema.Config{URL: url}
+		}
+		config.Clusters = append(config.Clusters, cluster)
 	}
 	config.Listen = cmpOr(os.Getenv("KUI_LISTEN"), config.Listen)
 	config.Access.DefaultRole = cmpOr(os.Getenv("KUI_DEFAULT_ROLE"), config.Access.DefaultRole)

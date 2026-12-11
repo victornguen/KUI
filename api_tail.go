@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/victornguen/KUI/internal/kafka"
@@ -16,7 +18,39 @@ const (
 	// so a busy topic cannot flood the browser.
 	tailBatchLimit = 200
 	tailKeepAlive  = 15 * time.Second
+	// tailMaxAge ends a stream so its slot frees up and the session is checked
+	// again: EventSource reconnects by itself and logs in afresh.
+	tailMaxAge = 30 * time.Minute
+	// tailsPerUser caps one signed-in user's share of maxTails.
+	tailsPerUser = 4
 )
+
+// tailSlots counts open tails per signed-in user.
+type tailSlots struct {
+	mu    sync.Mutex
+	users map[string]int
+}
+
+func (s *tailSlots) take(user string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.users == nil {
+		s.users = map[string]int{}
+	}
+	if s.users[user] >= tailsPerUser {
+		return false
+	}
+	s.users[user]++
+	return true
+}
+
+func (s *tailSlots) release(user string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.users[user]--; s.users[user] <= 0 {
+		delete(s.users, user)
+	}
+}
 
 // tail streams new messages as server-sent events: {"items":[...],"skipped":N}
 // every half second while there are any, and an "error" event if Kafka fails.
@@ -40,6 +74,14 @@ func (a *api) tail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "q: "+err.Error())
 		return
 	}
+	user, signedIn := a.auth.session(r)
+	if signedIn {
+		if !a.tailSlots.take(user.Email) {
+			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("you have %d live tails open; close one and retry", tailsPerUser))
+			return
+		}
+		defer a.tailSlots.release(user.Email)
+	}
 	select {
 	case a.tails <- struct{}{}:
 		defer func() { <-a.tails }()
@@ -47,7 +89,13 @@ func (a *api) tail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "too many live tails are open; close one and retry")
 		return
 	}
-	records, wait, err := a.clusters.Tail(r.Context(), r.PathValue("cluster"), r.PathValue("topic"), partition)
+	deadline := time.Now().Add(tailMaxAge)
+	if signedIn && time.Unix(user.Expires, 0).Before(deadline) {
+		deadline = time.Unix(user.Expires, 0)
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+	records, wait, err := a.clusters.Tail(ctx, r.PathValue("cluster"), r.PathValue("topic"), partition)
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -103,7 +151,7 @@ func (a *api) tail(w http.ResponseWriter, r *http.Request) {
 				}
 				lastSent = time.Now()
 			}
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		}
 	}

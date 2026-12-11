@@ -12,6 +12,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 
 	"github.com/victornguen/KUI/internal/kafka"
+	"github.com/victornguen/KUI/internal/schema"
 )
 
 const timestampLayout = "2006-01-02T15:04:05.000Z07:00"
@@ -21,7 +22,8 @@ type api struct {
 	auth     *auth
 	logger   *slog.Logger
 	// tails bounds concurrent live tails: each is its own Kafka consumer.
-	tails chan struct{}
+	tails     chan struct{}
+	tailSlots tailSlots
 }
 
 func (a *api) register(mux *http.ServeMux) {
@@ -34,6 +36,7 @@ func (a *api) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics/{topic}/tail", a.tail)
 	mux.HandleFunc("GET /api/v1/query/check", a.checkQuery)
 	a.registerAdmin(mux)
+	a.registerSchemas(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -58,7 +61,7 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &upstream):
 		status = upstream.HTTPStatus()
-	case errors.Is(err, kafka.ErrNotFound), errors.Is(err, kerr.UnknownTopicOrPartition), errors.Is(err, kerr.GroupIDNotFound),
+	case errors.Is(err, kafka.ErrNotFound), errors.Is(err, kafka.ErrNoRegistry), errors.Is(err, kerr.UnknownTopicOrPartition), errors.Is(err, kerr.GroupIDNotFound),
 		errors.Is(err, kerr.ResourceNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, kafka.ErrProtected), errors.Is(err, kerr.TopicAuthorizationFailed), errors.Is(err, kerr.GroupAuthorizationFailed),
@@ -141,12 +144,15 @@ type item struct {
 	Name string `json:"name"`
 	// Role is what the user may do here: viewer, producer or admin.
 	Role string `json:"role"`
+	// SchemaRegistry tells whether the schema browser is available.
+	SchemaRegistry bool `json:"schemaRegistry"`
 }
 
 func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
 	items := []item{}
 	for _, name := range a.clusters.Names() {
-		items = append(items, item{Name: name, Role: a.role(r, name).String()})
+		_, registryErr := a.clusters.Registry(name)
+		items = append(items, item{Name: name, Role: a.role(r, name).String(), SchemaRegistry: registryErr == nil})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -164,6 +170,23 @@ type messageItem struct {
 	Key       *kafka.Payload `json:"key"`
 	Value     *kafka.Payload `json:"value"`
 	Headers   []headerItem   `json:"headers"`
+	// KeySchema and ValueSchema tell which schema decoded key or value.
+	KeySchema   *schemaRef `json:"keySchema,omitempty"`
+	ValueSchema *schemaRef `json:"valueSchema,omitempty"`
+}
+
+type schemaRef struct {
+	ID      int    `json:"id"`
+	Type    string `json:"type,omitempty"`
+	Subject string `json:"subject,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+func toSchemaRef(decoded *schema.Decoded) *schemaRef {
+	if decoded == nil {
+		return nil
+	}
+	return &schemaRef{ID: decoded.ID, Type: decoded.Type, Subject: decoded.Subject, Error: decoded.Error}
 }
 
 // parseMessagesQuery validates the query string of the messages endpoint.
@@ -229,12 +252,14 @@ func parseMessagesQuery(r *http.Request) (kafka.Query, error) {
 
 func toMessageItem(record kafka.Record) messageItem {
 	message := messageItem{
-		Partition: record.Partition,
-		Offset:    record.Offset,
-		Timestamp: record.Timestamp.UTC().Format(timestampLayout),
-		Key:       kafka.EncodePayload(record.Key),
-		Value:     kafka.EncodePayload(record.Value),
-		Headers:   []headerItem{},
+		Partition:   record.Partition,
+		Offset:      record.Offset,
+		Timestamp:   record.Timestamp.UTC().Format(timestampLayout),
+		Key:         kafka.EncodePayload(record.Key),
+		Value:       kafka.EncodePayload(record.Value),
+		Headers:     []headerItem{},
+		KeySchema:   toSchemaRef(record.KeySchema),
+		ValueSchema: toSchemaRef(record.ValueSchema),
 	}
 	for _, header := range record.Headers {
 		value := kafka.Payload{}

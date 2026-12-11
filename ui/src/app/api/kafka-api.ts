@@ -12,6 +12,8 @@ import {
   meSchema,
   overviewSchema,
   producedSchema,
+  subjectSchema,
+  subjectsSchema,
   topicDetailSchema,
   topicsSchema,
 } from './schemas';
@@ -137,4 +139,30 @@ export function deleteGroup(cluster: string, group: string) {
 export function checkQuery(q: string) {
   const params = new URLSearchParams({ q });
   return apiRequest(`/query/check?${params.toString()}`, checkQuerySchema).then((result) => result.error ?? null);
+}
+
+const subjectPath = (cluster: string, subject: string) => `${clusterPath(cluster)}/schemas/${enc(subject)}`;
+
+export function fetchSubjects(cluster: string) {
+  return apiRequest(`${clusterPath(cluster)}/schemas`, subjectsSchema);
+}
+
+/** One version of a subject; the latest without a version. */
+export function fetchSubject(cluster: string, subject: string, version?: number) {
+  return apiRequest(`${subjectPath(cluster, subject)}${version ? `?version=${String(version)}` : ''}`, subjectSchema);
+}
+
+export function createSchema(cluster: string, subject: string, body: { type: string; schema: string }) {
+  return apiRequest(subjectPath(cluster, subject), subjectSchema, { method: 'POST', body });
+}
+
+export function setCompatibility(cluster: string, subject: string, compatibility: string) {
+  return apiRequest(`${subjectPath(cluster, subject)}/compatibility`, done, { method: 'PUT', body: { compatibility } });
+}
+
+/** Soft-deletes the subject, or only one version of it. */
+export function deleteSubject(cluster: string, subject: string, version?: number) {
+  return apiRequest(`${subjectPath(cluster, subject)}${version ? `?version=${String(version)}` : ''}`, done, {
+    method: 'DELETE',
+  });
 }

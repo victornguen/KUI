@@ -1,4 +1,10 @@
-import { ApartmentOutlined, ClusterOutlined, DatabaseOutlined, TeamOutlined } from '@ant-design/icons';
+import {
+  ApartmentOutlined,
+  ClusterOutlined,
+  DatabaseOutlined,
+  FileTextOutlined,
+  TeamOutlined,
+} from '@ant-design/icons';
 import { Layout, Menu, Select } from 'antd';
 import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
@@ -9,10 +15,11 @@ const SECTIONS = [
   { key: 'overview', label: 'Brokers', icon: <ClusterOutlined /> },
   { key: 'topics', label: 'Topics', icon: <DatabaseOutlined /> },
   { key: 'groups', label: 'Consumer groups', icon: <TeamOutlined /> },
-];
+  { key: 'schemas', label: 'Schemas', icon: <FileTextOutlined />, needs: 'schemaRegistry' },
+] as const;
 
 export function ClusterLayout() {
-  const { cluster } = useCluster();
+  const { cluster, info } = useCluster();
   const clusters = useClusters();
   const navigate = useNavigate();
   const location = useLocation();
@@ -37,7 +44,7 @@ export function ClusterLayout() {
           mode="inline"
           style={{ borderInlineEnd: 'none' }}
           selectedKeys={[section || 'topics']}
-          items={SECTIONS.map((item) => ({
+          items={SECTIONS.filter((item) => !('needs' in item) || info?.[item.needs]).map((item) => ({
             key: item.key,
             icon: item.icon,
             label: <Link to={`${base}/${item.key}`}>{item.label}</Link>,

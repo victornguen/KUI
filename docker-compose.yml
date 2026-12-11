@@ -1,4 +1,4 @@
-# Local try-out: a single-node Kafka plus KUI on http://localhost:8080
+# Local try-out: a single-node Kafka, a Schema Registry and KUI on http://localhost:8080
 #   docker compose up --build
 services:
   kafka:
@@ -18,6 +18,17 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
 
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.9.1
+    ports:
+      - "28081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      - kafka
+
   kui:
     build: .
     ports:
@@ -25,7 +36,9 @@ services:
     environment:
       KUI_BROKERS: kafka:9092
       KUI_CLUSTER_NAME: local
+      KUI_SCHEMA_REGISTRY_URL: http://schema-registry:8081
       # Everyone may change everything: fine for a local try-out only.
       KUI_DEFAULT_ROLE: admin
     depends_on:
       - kafka
+      - schema-registry

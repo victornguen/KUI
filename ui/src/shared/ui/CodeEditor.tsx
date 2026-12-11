@@ -2,6 +2,7 @@ import 'ace-builds/src-noconflict/ace';
 import 'ace-builds/src-noconflict/mode-json';
 import 'ace-builds/src-noconflict/mode-xml';
 import 'ace-builds/src-noconflict/mode-text';
+import 'ace-builds/src-noconflict/mode-protobuf';
 import 'ace-builds/src-noconflict/theme-tomorrow';
 import 'ace-builds/src-noconflict/ext-searchbox';
 
@@ -16,7 +17,7 @@ ace.config.set('loadWorkerFromBlob', false);
 ace.config.setModuleUrl('ace/mode/json_worker', jsonWorkerUrl);
 ace.config.setModuleUrl('ace/mode/xml_worker', xmlWorkerUrl);
 
-export type EditorMode = 'json' | 'xml' | 'text';
+export type EditorMode = 'json' | 'xml' | 'text' | 'protobuf';
 
 export interface CodeEditorProps {
   value?: string;

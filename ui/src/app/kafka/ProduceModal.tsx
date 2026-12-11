@@ -1,24 +1,13 @@
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { useMutation } from '@tanstack/react-query';
-import { Alert, App, Button, Checkbox, Form, Input, Modal, Segmented, Select, Space, Spin } from 'antd';
-import { lazy, Suspense, useState } from 'react';
+import { Alert, App, Button, Checkbox, Form, Input, Modal, Segmented, Select, Space } from 'antd';
+import { useState } from 'react';
 
-import type { CodeEditorProps, EditorMode } from '@/shared/ui/CodeEditor';
+import type { EditorMode } from '@/shared/ui/CodeEditor';
+import { LazyCodeEditor } from '@/shared/ui/LazyCodeEditor';
 
 import { produceMessage, type ProduceRequest } from '../api/kafka-api';
 import type { Topic } from '../api/schemas';
-
-// ACE weighs a few hundred KB: load it only when the dialog opens.
-const CodeEditor = lazy(() => import('@/shared/ui/CodeEditor'));
-
-/** Form.Item passes value/onChange to its direct child, so Suspense lives inside. */
-function LazyCodeEditor(props: CodeEditorProps) {
-  return (
-    <Suspense fallback={<Spin />}>
-      <CodeEditor {...props} />
-    </Suspense>
-  );
-}
 
 const MODES: { value: EditorMode; label: string }[] = [
   { value: 'json', label: 'JSON' },

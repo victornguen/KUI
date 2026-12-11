@@ -11,11 +11,34 @@ const list = <T extends z.ZodType>(item: T) =>
     .nullish()
     .transform((value) => value ?? []);
 
+/** Which Schema Registry schema decoded a key or value to JSON. */
+export const schemaRefSchema = z.object({
+  id: z.number(),
+  type: z.string().optional(),
+  subject: z.string().optional(),
+  error: z.string().optional(),
+});
+export type SchemaRef = z.infer<typeof schemaRefSchema>;
+
+export const subjectSchema = z.object({
+  name: z.string(),
+  type: z.string().default('AVRO'),
+  version: z.number().default(0),
+  id: z.number().default(0),
+  versions: z.array(z.number()).default([]),
+  schema: z.string().default(''),
+  references: z.array(z.object({ name: z.string(), subject: z.string(), version: z.number() })).default([]),
+  compatibility: z.string().optional(),
+  error: z.string().optional(),
+});
+export type Subject = z.infer<typeof subjectSchema>;
+export const subjectsSchema = z.object({ items: list(subjectSchema) }).transform((body) => body.items);
+
 export const roleSchema = z.enum(['viewer', 'producer', 'admin']).catch('viewer');
 export type Role = z.infer<typeof roleSchema>;
 
 export const clustersSchema = z.object({
-  items: list(z.object({ name: z.string(), role: roleSchema })),
+  items: list(z.object({ name: z.string(), role: roleSchema, schemaRegistry: z.boolean().default(false) })),
 });
 
 const partitionSchema = z.object({
@@ -130,6 +153,8 @@ export const kafkaMessagesSchema = z.object({
       key: payloadSchema.nullish(),
       value: payloadSchema.nullish(),
       headers: list(z.object({ key: z.string(), value: payloadSchema, masked: z.boolean().optional() })),
+      keySchema: schemaRefSchema.optional(),
+      valueSchema: schemaRefSchema.optional(),
     })
   ),
   scanned: z.number(),

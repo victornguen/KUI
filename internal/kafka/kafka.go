@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/victornguen/KUI/internal/schema"
 )
 
 // ErrNotFound — the cluster, topic or partition does not exist.
@@ -145,6 +147,10 @@ type Record struct {
 	Key       []byte
 	Value     []byte
 	Headers   []Header
+	// KeySchema and ValueSchema are set when Key or Value were decoded from
+	// the Schema Registry wire format; Key and Value then hold JSON.
+	KeySchema   *schema.Decoded
+	ValueSchema *schema.Decoded
 }
 
 // Window returns the half-open offset interval [start, stop) to read.

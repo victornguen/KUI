@@ -18,14 +18,16 @@ vi.mock('@/shared/ui/CodeEditor', () => ({
   ),
 }));
 
+const CLUSTERS = {
+  items: [
+    { name: 'local', role: 'admin', schemaRegistry: true },
+    { name: 'prod', role: 'viewer' },
+  ],
+};
+
 const results: Record<string, unknown> = {
   '/api/v1/me': { authEnabled: true, email: 'user@example.com' },
-  '/api/v1/clusters': {
-    items: [
-      { name: 'local', role: 'admin' },
-      { name: 'prod', role: 'viewer' },
-    ],
-  },
+  '/api/v1/clusters': CLUSTERS,
   '/api/v1/clusters/local/topics/demo_topic': {
     topic: { name: 'demo_topic', internal: false, partitions: [{ id: 0, low: 10, high: 25 }], replicationFactor: 1 },
     configs: [
@@ -78,6 +80,38 @@ const results: Record<string, unknown> = {
     scanned: 15,
     complete: true,
   },
+  '/api/v1/clusters/local/schemas': {
+    items: [{ name: 'orders-value', type: 'AVRO', version: 2, id: 7 }],
+  },
+  '/api/v1/clusters/local/schemas/orders-value': {
+    name: 'orders-value',
+    type: 'AVRO',
+    version: 2,
+    id: 7,
+    versions: [1, 2],
+    schema: '{"type":"record","name":"Order","fields":[{"name":"id","type":"long"}]}',
+    compatibility: 'BACKWARD',
+  },
+  '/api/v1/clusters/local/topics/avro_topic': {
+    topic: { name: 'avro_topic', internal: false, partitions: [{ id: 0, low: 0, high: 1 }], replicationFactor: 1 },
+    configs: [],
+    consumers: [],
+  },
+  '/api/v1/clusters/local/topics/avro_topic/messages': {
+    items: [
+      {
+        partition: 0,
+        offset: 0,
+        timestamp: '2026-01-01T10:00:00.000Z',
+        key: { text: 'order-1' },
+        value: { text: '{"id":1}' },
+        headers: [],
+        valueSchema: { id: 7, type: 'AVRO', subject: 'orders-value' },
+      },
+    ],
+    scanned: 1,
+    complete: true,
+  },
   '/api/v1/query/check': { error: { position: 3, message: 'unclosed quote' } },
 };
 
@@ -87,6 +121,10 @@ function renderAt(path: string) {
     'fetch',
     fetchMock.mockImplementation((input, init) => {
       const url = typeof input === 'string' ? input : '';
+      if (init?.method === 'POST' && url.includes('/schemas/')) {
+        const created = { name: decodeURIComponent(url.split('/schemas/')[1] ?? ''), version: 1, id: 8 };
+        return Promise.resolve(new Response(JSON.stringify(created), { status: 201 }));
+      }
       if (init?.method !== undefined && init.method !== 'GET' && !url.endsWith('/messages')) {
         return Promise.resolve(new Response(null, { status: 204 }));
       }
@@ -118,6 +156,10 @@ function requested(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>, path: stri
 
 // A page with an antd Table and the search panel renders slowly in jsdom, especially on CI runners.
 describe('Kafka pages', { timeout: 30000 }, () => {
+  afterEach(() => {
+    results['/api/v1/clusters'] = CLUSTERS;
+  });
+
   it('lists topics with the approximate message count', async () => {
     renderAt('/kafka?cluster=local');
 
@@ -234,12 +276,6 @@ describe('Kafka pages', { timeout: 30000 }, () => {
 
     expect(await screen.findByText('k1')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /produce/i })).not.toBeInTheDocument();
-    results['/api/v1/clusters'] = {
-      items: [
-        { name: 'local', role: 'admin' },
-        { name: 'prod', role: 'viewer' },
-      ],
-    };
   });
 
   it('lists consumer groups with their lag', async () => {
@@ -295,12 +331,6 @@ describe('Kafka pages', { timeout: 30000 }, () => {
 
     expect(await screen.findByRole('link', { name: 'demo_topic' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /create topic/i })).not.toBeInTheDocument();
-    results['/api/v1/clusters'] = {
-      items: [
-        { name: 'local', role: 'admin' },
-        { name: 'prod', role: 'viewer' },
-      ],
-    };
   });
 
   it('streams new messages in live mode', async () => {
@@ -354,5 +384,56 @@ describe('Kafka pages', { timeout: 30000 }, () => {
     expect(screen.getByText(/Live: 1 new messages, 3 more skipped/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /stop live/i }));
     expect(sources[0]?.closed).toBe(true);
+  });
+
+  it('browses schemas and changes compatibility', async () => {
+    const fetchMock = renderAt('/clusters/local/topics');
+
+    fireEvent.click(await screen.findByRole('link', { name: 'Schemas' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'orders-value' }));
+    const schema = await screen.findByLabelText<HTMLTextAreaElement>('Schema');
+    expect(schema.value).toContain('"name": "Order"');
+    expect(screen.getByText('2 (latest)')).toBeInTheDocument();
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Compatibility' }));
+    fireEvent.click(await screen.findByTitle('FULL'));
+    await waitFor(() => {
+      expect(requested(fetchMock, '/api/v1/clusters/local/schemas/orders-value/compatibility')).toHaveLength(1);
+    });
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(JSON.parse(call?.[1]?.body as string)).toEqual({ compatibility: 'FULL' });
+  });
+
+  it('registers a new subject', async () => {
+    const fetchMock = renderAt('/clusters/local/schemas');
+
+    fireEvent.click(await screen.findByRole('button', { name: /new subject/i }));
+    fireEvent.change(await screen.findByPlaceholderText('orders-value'), { target: { value: 'payments-value' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+    });
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(call?.[0]).toBe('/api/v1/clusters/local/schemas/payments-value');
+    const body = JSON.parse(call?.[1]?.body as string) as { type: string; schema: string };
+    expect(body.type).toBe('AVRO');
+    expect(body.schema).toContain('"record"');
+  });
+
+  it('hides the schema menu without a registry', async () => {
+    renderAt('/clusters/prod/topics');
+
+    expect(await screen.findByRole('link', { name: 'Consumer groups' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Schemas' })).not.toBeInTheDocument();
+  });
+
+  it('marks schema-decoded messages and does not resend them as JSON', async () => {
+    renderAt('/clusters/local/topics/avro_topic');
+
+    expect(await screen.findByText('order-1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit and resend' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /expand row/i }));
+    expect(await screen.findByText('Value: orders-value')).toBeInTheDocument();
   });
 });
