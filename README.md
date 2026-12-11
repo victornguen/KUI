@@ -1,10 +1,11 @@
 # KUI
 
-A fast, read-only web UI for browsing and searching Kafka topics. One small container (Go backend plus a React UI), optional single sign-on through any OpenID Connect provider, and a Helm chart.
+A fast web UI for browsing, searching and producing Kafka messages. One small container (Go backend plus a React UI), optional single sign-on through any OpenID Connect provider, and a Helm chart.
 
 - **Topics** across any number of clusters, with partitions and approximate message counts.
 - **Messages** read from the end, the beginning, an offset or a point in time, without a consumer group and without committing offsets.
 - **Search** with a query language: `header.source=billing value.data.amount>100 -key:*`. It supports JSON paths, regular expressions, time ranges and AND/OR/NOT. Search from the end walks newest to oldest and stops once it has enough matches.
+- **Produce** messages with a key, headers and a text value (or a null tombstone). Set `readOnly: true` on a cluster to turn it off; every produced message is logged with the user's email.
 - **Viewers** for JSON (as a tree, including JSON nested inside strings), XML, JWT and binary data (as a hex dump).
 - **Safety:** `token` and `authorization` headers are masked. A JWT keeps its claims but loses its signature.
 - **Connectivity:** TLS, mTLS and SASL (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512).

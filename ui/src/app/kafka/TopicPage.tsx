@@ -1,4 +1,10 @@
-import { FilterOutlined, MinusSquareOutlined, PlusSquareOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  FilterOutlined,
+  MinusSquareOutlined,
+  PlusSquareOutlined,
+  ReloadOutlined,
+  SendOutlined,
+} from '@ant-design/icons';
 import { useList } from '@refinedev/core';
 import { Alert, Button, Form, Input, InputNumber, Select, Space, Table, Tabs, Tooltip, Typography } from 'antd';
 import { useMemo, useState } from 'react';
@@ -9,6 +15,7 @@ import { detectPayload, previewOf } from '@/shared/format/detect';
 import { FormatViewer } from '@/shared/ui/FormatViewer';
 
 import type { KafkaMessage, Topic } from '../api/schemas';
+import { ProduceModal } from './ProduceModal';
 import { SearchPanel } from './SearchPanel';
 import {
   buildQuery,
@@ -155,6 +162,9 @@ export function TopicPage() {
     meta: { cluster },
   });
   const partitions = topics.result.data.find((item) => item.name === topic)?.partitions ?? [];
+  const clusters = useList<{ id: string; readOnly: boolean }>({ resource: 'clusters', pagination: { mode: 'off' } });
+  const canProduce = clusters.result.data.some((item) => item.id === cluster && !item.readOnly);
+  const [isProducing, setIsProducing] = useState(false);
 
   const messages = useList<MessageRow>({
     resource: 'messages',
@@ -252,7 +262,33 @@ export function TopicPage() {
             Refresh
           </Button>
         </Form.Item>
+        {canProduce && (
+          <Form.Item>
+            <Button
+              icon={<SendOutlined />}
+              onClick={() => {
+                setIsProducing(true);
+              }}
+            >
+              Produce
+            </Button>
+          </Form.Item>
+        )}
       </Form>
+      {isProducing && (
+        <ProduceModal
+          cluster={cluster}
+          topic={topic}
+          onClose={() => {
+            setIsProducing(false);
+          }}
+          onProduced={() => {
+            setIsProducing(false);
+            void messages.query.refetch();
+            void topics.query.refetch();
+          }}
+        />
+      )}
       <SearchPanel
         value={search}
         headerNames={headerNames}

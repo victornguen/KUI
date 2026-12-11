@@ -3,6 +3,20 @@ import { MemoryRouter } from 'react-router-dom';
 
 import { App } from '@/app/App';
 import { AppProviders } from '@/app/AppProviders';
+import type { CodeEditorProps } from '@/shared/ui/CodeEditor';
+
+// ACE needs a real browser; a textarea with the same props stands in for it.
+vi.mock('@/shared/ui/CodeEditor', () => ({
+  default: ({ value, onChange, ariaLabel }: CodeEditorProps) => (
+    <textarea
+      aria-label={ariaLabel}
+      value={value ?? ''}
+      onChange={(event) => {
+        onChange?.(event.target.value);
+      }}
+    />
+  ),
+}));
 
 const results: Record<string, unknown> = {
   '/api/v1/me': { authEnabled: true, email: 'user@example.com' },
@@ -34,8 +48,12 @@ function renderAt(path: string) {
   const fetchMock = vi.fn<typeof fetch>();
   vi.stubGlobal(
     'fetch',
-    fetchMock.mockImplementation((input) => {
+    fetchMock.mockImplementation((input, init) => {
       const url = typeof input === 'string' ? input : '';
+      if (init?.method === 'POST') {
+        const produced = { partition: 0, offset: 15, timestamp: '2026-01-01T00:00:00.000Z' };
+        return Promise.resolve(new Response(JSON.stringify(produced), { status: 201 }));
+      }
       const result = results[url.split('?')[0] ?? ''];
       return Promise.resolve(
         new Response(JSON.stringify(result ?? { error: 'not found' }), { status: result === undefined ? 404 : 200 })
@@ -132,5 +150,46 @@ describe('Kafka pages', { timeout: 30000 }, () => {
     await waitFor(() => {
       expect(requested(fetchMock, messages).at(-1)?.searchParams.get('q')).toBe('"a:b \\"c\\""');
     });
+  });
+
+  it('produces a message with a key, a JSON value and headers', async () => {
+    const fetchMock = renderAt('/kafka/local/demo_topic');
+
+    fireEvent.click(await screen.findByRole('button', { name: /produce/i }));
+    fireEvent.change(screen.getByLabelText('Key'), { target: { value: 'k2' } });
+    fireEvent.change(await screen.findByLabelText('Value'), { target: { value: '{"a":1}' } });
+    fireEvent.click(screen.getByRole('button', { name: /add header/i }));
+    fireEvent.change(screen.getByLabelText('Header name'), { target: { value: 'source' } });
+    fireEvent.change(screen.getByLabelText('Header value'), { target: { value: 'kui' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Produce' }));
+
+    expect(await screen.findByText('Produced to partition 0 at offset 15')).toBeInTheDocument();
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(post?.[0]).toBe('/api/v1/clusters/local/topics/demo_topic/messages');
+    expect(JSON.parse(post?.[1]?.body as string)).toEqual({
+      key: 'k2',
+      value: '{"a":1}',
+      headers: [{ key: 'source', value: 'kui' }],
+    });
+  });
+
+  it('does not send invalid JSON in JSON mode', async () => {
+    const fetchMock = renderAt('/kafka/local/demo_topic');
+
+    fireEvent.click(await screen.findByRole('button', { name: /produce/i }));
+    fireEvent.change(await screen.findByLabelText('Value'), { target: { value: '{"a":' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Produce' }));
+
+    expect(await screen.findByText(/^Invalid JSON/)).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it('hides Produce on a read-only cluster', async () => {
+    results['/api/v1/clusters'] = { items: [{ name: 'local', readOnly: true }] };
+    renderAt('/kafka/local/demo_topic');
+
+    expect(await screen.findByText('k1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /produce/i })).not.toBeInTheDocument();
+    results['/api/v1/clusters'] = { items: [{ name: 'local' }, { name: 'prod' }] };
   });
 });

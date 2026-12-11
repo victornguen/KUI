@@ -1,4 +1,4 @@
-// Package kafka reads Kafka cluster records via franz-go.
+// Package kafka reads and produces Kafka cluster records via franz-go.
 //
 // Reads are always group-less: a separate short-lived client fetches exact
 // partition offsets, never joins a consumer group and never commits offsets.
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
@@ -34,6 +35,8 @@ type ClusterConfig struct {
 	Brokers []string    `yaml:"brokers"`
 	TLS     *TLSConfig  `yaml:"tls"`
 	SASL    *SASLConfig `yaml:"sasl"`
+	// ReadOnly disables producing messages to this cluster.
+	ReadOnly bool `yaml:"readOnly"`
 }
 
 // TLSConfig enables TLS. All files are optional: without CAFile the system
@@ -54,9 +57,10 @@ type SASLConfig struct {
 }
 
 type cluster struct {
-	options []kgo.Opt
-	client  *kgo.Client
-	admin   *kadm.Client
+	readOnly bool
+	options  []kgo.Opt
+	client   *kgo.Client
+	admin    *kadm.Client
 }
 
 // Clusters holds long-lived clients of the configured clusters. The
@@ -83,7 +87,7 @@ func New(configs ...ClusterConfig) (*Clusters, error) {
 			return nil, fmt.Errorf("kafka cluster %q: %w", config.Name, err)
 		}
 		result.names = append(result.names, config.Name)
-		result.clusters[config.Name] = &cluster{options: options, client: client, admin: kadm.NewClient(client)}
+		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, options: options, client: client, admin: kadm.NewClient(client)}
 	}
 	return result, nil
 }
@@ -144,6 +148,12 @@ func loadTLS(config TLSConfig) (*tls.Config, error) {
 
 // Names returns the configured clusters in configuration order.
 func (c *Clusters) Names() []string { return slices.Clone(c.names) }
+
+// ReadOnly reports whether producing to the cluster is disabled.
+func (c *Clusters) ReadOnly(name string) bool {
+	cluster, ok := c.clusters[name]
+	return ok && cluster.readOnly
+}
 
 // Close closes the long-lived clients.
 func (c *Clusters) Close() {
@@ -274,6 +284,33 @@ func (c *cluster) scan(ctx context.Context, topic string, spans map[int32]Span, 
 		})
 	}
 	return stopped || len(stops) == 0, nil
+}
+
+// Produce writes one record and returns its partition, offset and timestamp.
+// The partition is chosen by the key; a nil key spreads records evenly.
+func (c *Clusters) Produce(ctx context.Context, name, topic string, key, value []byte, headers []Header) (Record, error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return Record{}, err
+	}
+	if cluster.readOnly {
+		return Record{}, ErrReadOnly
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+
+	record := &kgo.Record{Topic: topic, Key: key, Value: value}
+	for _, header := range headers {
+		record.Headers = append(record.Headers, kgo.RecordHeader{Key: header.Key, Value: header.Value})
+	}
+	produced, err := cluster.client.ProduceSync(ctx, record).First()
+	if errors.Is(err, kerr.UnknownTopicOrPartition) {
+		return Record{}, ErrNotFound
+	}
+	if err != nil {
+		return Record{}, err
+	}
+	return Record{Partition: produced.Partition, Offset: produced.Offset, Timestamp: produced.Timestamp}, nil
 }
 
 func (c *Clusters) get(name string) (*cluster, error) {

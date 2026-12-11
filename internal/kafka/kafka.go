@@ -18,6 +18,9 @@ import (
 // ErrNotFound — the cluster, topic or partition does not exist.
 var ErrNotFound = errors.New("kafka: cluster, topic or partition not found")
 
+// ErrReadOnly — the cluster is configured with readOnly: true.
+var ErrReadOnly = errors.New("kafka: cluster is read-only")
+
 // AllPartitions in Query.Partition reads every partition of the topic.
 const AllPartitions int32 = -1
 

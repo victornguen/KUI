@@ -15,6 +15,7 @@ clusters:
   - name: local
     brokers:
       - kafka:9092
+    # readOnly: true                         # disable producing messages
     # tls:
     #   enabled: true
     #   caFile: /etc/kui/certs/ca.crt        # optional, system roots otherwise

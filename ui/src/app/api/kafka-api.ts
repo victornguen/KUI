@@ -1,6 +1,13 @@
 import { apiRequest } from '@/shared/api';
 
-import { checkQuerySchema, clustersSchema, kafkaMessagesSchema, meSchema, topicsSchema } from './schemas';
+import {
+  checkQuerySchema,
+  clustersSchema,
+  kafkaMessagesSchema,
+  meSchema,
+  producedSchema,
+  topicsSchema,
+} from './schemas';
 
 export interface MessagesQuery {
   cluster: string;
@@ -34,6 +41,17 @@ export function fetchMessages({ cluster, topic, partition, from, offset, timesta
   }
   const path = `/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(topic)}/messages`;
   return apiRequest(`${path}?${params.toString()}`, kafkaMessagesSchema);
+}
+
+export interface ProduceRequest {
+  key: string | null;
+  value: string | null;
+  headers: { key: string; value: string }[];
+}
+
+export function produceMessage(cluster: string, topic: string, message: ProduceRequest) {
+  const path = `/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(topic)}/messages`;
+  return apiRequest(path, producedSchema, message);
 }
 
 export function checkQuery(q: string) {

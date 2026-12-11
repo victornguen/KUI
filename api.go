@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 
@@ -24,6 +25,7 @@ func (a *api) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/clusters", a.listClusters)
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics", a.listTopics)
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics/{topic}/messages", a.listMessages)
+	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages", a.produceMessage)
 	mux.HandleFunc("GET /api/v1/query/check", a.checkQuery)
 }
 
@@ -42,6 +44,10 @@ func (a *api) kafkaError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "cluster, topic or partition not found")
 		return
 	}
+	if errors.Is(err, kafka.ErrReadOnly) {
+		writeError(w, http.StatusForbidden, "the cluster is read-only")
+		return
+	}
 	a.logger.WarnContext(r.Context(), "kafka request failed", slog.Any("error", err))
 	writeError(w, http.StatusServiceUnavailable, "Kafka is unavailable: "+err.Error())
 }
@@ -56,13 +62,14 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) {
 }
 
 type item struct {
-	Name string `json:"name"`
+	Name     string `json:"name"`
+	ReadOnly bool   `json:"readOnly"`
 }
 
 func (a *api) listClusters(w http.ResponseWriter, _ *http.Request) {
 	items := []item{}
 	for _, name := range a.clusters.Names() {
-		items = append(items, item{Name: name})
+		items = append(items, item{Name: name, ReadOnly: a.clusters.ReadOnly(name)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -206,6 +213,68 @@ func (a *api) listMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items, "scanned": result.Scanned, "complete": result.Complete, "limit_reached": result.LimitReached,
+	})
+}
+
+// maxProduceBody matches the default Kafka message.max.bytes (1 MiB) plus JSON overhead.
+const maxProduceBody = 2 << 20
+
+type produceRequest struct {
+	Key     *string `json:"key"`
+	Value   *string `json:"value"`
+	Headers []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	} `json:"headers"`
+}
+
+// parseProduceRequest reads the JSON body of the produce endpoint. Key, value
+// and headers are UTF-8 text; a null key or value is sent as null (a null
+// value is a tombstone on compacted topics).
+func parseProduceRequest(w http.ResponseWriter, r *http.Request) (key, value []byte, headers []kafka.Header, err error) {
+	// Browsers cannot send application/json cross-site without a CORS
+	// preflight, which this server never allows: this blocks CSRF.
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+		return nil, nil, nil, errors.New("expected Content-Type: application/json")
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxProduceBody))
+	decoder.DisallowUnknownFields()
+	var body produceRequest
+	if err := decoder.Decode(&body); err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid body: %w", err)
+	}
+	if body.Key != nil {
+		key = []byte(*body.Key)
+	}
+	if body.Value != nil {
+		value = []byte(*body.Value)
+	}
+	for _, header := range body.Headers {
+		if header.Key == "" {
+			return nil, nil, nil, errors.New("header key is required")
+		}
+		headers = append(headers, kafka.Header{Key: header.Key, Value: []byte(header.Value)})
+	}
+	return key, value, headers, nil
+}
+
+func (a *api) produceMessage(w http.ResponseWriter, r *http.Request) {
+	key, value, headers, err := parseProduceRequest(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cluster, topic := r.PathValue("cluster"), r.PathValue("topic")
+	record, err := a.clusters.Produce(r.Context(), cluster, topic, key, value, headers)
+	if err != nil {
+		a.kafkaError(w, r, err)
+		return
+	}
+	user, _ := a.auth.session(r)
+	a.logger.InfoContext(r.Context(), "message produced", slog.String("cluster", cluster), slog.String("topic", topic),
+		slog.Int("partition", int(record.Partition)), slog.Int64("offset", record.Offset), slog.String("user", user.Email))
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"partition": record.Partition, "offset": record.Offset, "timestamp": record.Timestamp.UTC().Format(timestampLayout),
 	})
 }
 

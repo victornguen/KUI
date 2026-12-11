@@ -148,3 +148,32 @@ func TestLoadConfigExpandsEnvInValuesOnly(t *testing.T) {
 	assert.Equal(t, "p: {x}\n- \"y\"", config.Clusters[0].SASL.Password)
 	assert.Equal(t, time.Hour, config.Auth.SessionTTL)
 }
+
+func TestParseProduceRequest(t *testing.T) {
+	parse := func(contentType, body string) ([]byte, []byte, error) {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/clusters/c/topics/t/messages", strings.NewReader(body))
+		r.Header.Set("Content-Type", contentType)
+		key, value, _, err := parseProduceRequest(httptest.NewRecorder(), r)
+		return key, value, err
+	}
+	key, value, err := parse("application/json; charset=utf-8", `{"key":"k","value":"{\"a\":1}","headers":[{"key":"h","value":"v"}]}`)
+	require.NoError(t, err)
+	assert.Equal(t, "k", string(key))
+	assert.JSONEq(t, `{"a":1}`, string(value))
+
+	key, value, err = parse("application/json", `{"value":null}`)
+	require.NoError(t, err)
+	assert.Nil(t, key)
+	assert.Nil(t, value, "null value is a tombstone")
+
+	for name, bad := range map[string][2]string{
+		"form content type": {"application/x-www-form-urlencoded", `{"value":"x"}`},
+		"text content type": {"text/plain", `{"value":"x"}`},
+		"unknown field":     {"application/json", `{"valu":"x"}`},
+		"empty header key":  {"application/json", `{"headers":[{"key":"","value":"v"}]}`},
+		"too large":         {"application/json", `{"value":"` + strings.Repeat("x", maxProduceBody) + `"}`},
+	} {
+		_, _, err := parse(bad[0], bad[1])
+		assert.Error(t, err, name)
+	}
+}

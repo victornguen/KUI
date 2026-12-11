@@ -9,6 +9,7 @@ clusters:
 
   - name: production
     brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
+    readOnly: true # hide and reject producing messages
     tls:
       enabled: true
       caFile: /etc/kui/certs/ca.crt # optional: system roots otherwise

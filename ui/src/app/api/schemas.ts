@@ -11,7 +11,11 @@ const list = <T extends z.ZodType>(item: T) =>
     .nullish()
     .transform((value) => value ?? []);
 
-export const clustersSchema = z.object({ items: list(z.object({ name: z.string() })) });
+export const clustersSchema = z.object({
+  items: list(z.object({ name: z.string(), readOnly: z.boolean().default(false) })),
+});
+
+export const producedSchema = z.object({ partition: z.number(), offset: z.number(), timestamp: z.string() });
 
 export const topicsSchema = z.object({
   items: list(

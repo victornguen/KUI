@@ -9,30 +9,38 @@ function redirectToLogin(): void {
   window.location.assign(`/auth/login?rd=${encodeURIComponent(window.location.pathname + window.location.search)}`);
 }
 
-export async function apiRequest<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+/** Sends `body` as JSON with POST when given, GET otherwise. */
+export async function apiRequest<T>(path: string, schema: z.ZodType<T>, body?: unknown): Promise<T> {
   if (!path.startsWith('/')) {
     throw new TypeError('API path must start with /.');
   }
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, {
-      headers: { Accept: 'application/json' },
-      credentials: 'same-origin',
-    });
+    response = await fetch(
+      `${API_BASE}${path}`,
+      body === undefined
+        ? { headers: { Accept: 'application/json' }, credentials: 'same-origin' }
+        : {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(body),
+          }
+    );
   } catch (cause) {
     throw new NetworkError({ cause });
   }
 
-  const body: unknown = await response.json().catch(() => null);
+  const result: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     if (response.status === 401) redirectToLogin();
     const message =
-      typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string'
-        ? body.error
+      typeof result === 'object' && result !== null && 'error' in result && typeof result.error === 'string'
+        ? result.error
         : `Backend returned HTTP ${String(response.status)}`;
     throw new ApiError(message, response.status);
   }
 
-  return schema.parse(body);
+  return schema.parse(result);
 }
