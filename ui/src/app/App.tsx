@@ -1,18 +1,35 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 
-import { AppLayout } from './layout/AppLayout';
-import { KafkaPage } from './kafka/KafkaPage';
+import { OverviewPage } from './cluster/OverviewPage';
+import { GroupPage } from './groups/GroupPage';
+import { GroupsPage } from './groups/GroupsPage';
 import { TopicPage } from './kafka/TopicPage';
+import { TopicsPage } from './kafka/TopicsPage';
+import { AppLayout } from './layout/AppLayout';
+import { ClusterLayout, FirstCluster } from './layout/ClusterLayout';
 import { NotFoundPage } from './pages/NotFoundPage';
+
+/** Links from before version 0.2 keep working. */
+function LegacyTopic() {
+  const { cluster = '', topic = '' } = useParams();
+  return <Navigate to={`/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(topic)}`} replace />;
+}
 
 export function App() {
   return (
     <Routes>
       <Route element={<AppLayout />}>
-        <Route index element={<Navigate to="kafka" replace />} />
-        <Route path="kafka">
-          <Route index element={<KafkaPage />} />
-          <Route path=":cluster/:topic" element={<TopicPage />} />
+        <Route index element={<FirstCluster />} />
+        <Route path="clusters" element={<FirstCluster />} />
+        <Route path="kafka" element={<FirstCluster />} />
+        <Route path="kafka/:cluster/:topic" element={<LegacyTopic />} />
+        <Route path="clusters/:cluster" element={<ClusterLayout />}>
+          <Route index element={<Navigate to="topics" replace />} />
+          <Route path="overview" element={<OverviewPage />} />
+          <Route path="topics" element={<TopicsPage />} />
+          <Route path="topics/:topic" element={<TopicPage />} />
+          <Route path="groups" element={<GroupsPage />} />
+          <Route path="groups/:group" element={<GroupPage />} />
         </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>

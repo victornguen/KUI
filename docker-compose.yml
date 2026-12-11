@@ -25,5 +25,7 @@ services:
     environment:
       KUI_BROKERS: kafka:9092
       KUI_CLUSTER_NAME: local
+      # Everyone may change everything: fine for a local try-out only.
+      KUI_DEFAULT_ROLE: admin
     depends_on:
       - kafka

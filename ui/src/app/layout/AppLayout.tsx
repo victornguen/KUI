@@ -13,7 +13,7 @@ export function AppLayout() {
   return (
     <Layout className={styles.shell}>
       <Layout.Header className={styles.header}>
-        <Link className={styles.brand} to="kafka">
+        <Link className={styles.brand} to="/clusters">
           KUI
         </Link>
         <span className={styles.spacer} />
@@ -26,9 +26,7 @@ export function AppLayout() {
           </Space>
         )}
       </Layout.Header>
-      <Layout.Content className={styles.content}>
-        <Outlet />
-      </Layout.Content>
+      <Outlet />
     </Layout>
   );
 }

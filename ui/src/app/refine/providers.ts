@@ -1,6 +1,6 @@
 import type { BaseRecord, DataProvider, GetListParams } from '@refinedev/core';
 
-import { fetchClusters, fetchMessages, fetchTopics, type MessagesQuery } from '../api/kafka-api';
+import { fetchMessages, type MessagesQuery } from '../api/kafka-api';
 
 function unsupported(): never {
   throw new Error('dataProvider supports getList only');
@@ -9,10 +9,6 @@ function unsupported(): never {
 async function listOf(params: GetListParams): Promise<{ data: BaseRecord[]; [key: string]: unknown }> {
   const meta = params.meta ?? {};
   switch (params.resource) {
-    case 'clusters':
-      return { data: (await fetchClusters()).map((item) => ({ id: item.name, ...item })) };
-    case 'topics':
-      return { data: (await fetchTopics(String(meta.cluster))).map((item) => ({ id: item.name, ...item })) };
     case 'messages': {
       const { items, scanned, complete, limit_reached } = await fetchMessages(meta as unknown as MessagesQuery);
       const data = items.map((item) => ({ id: `${String(item.partition)}:${String(item.offset)}`, ...item }));

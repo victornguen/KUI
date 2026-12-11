@@ -1,388 +1,434 @@
 import {
-  FilterOutlined,
-  MinusSquareOutlined,
-  PlusSquareOutlined,
-  ReloadOutlined,
+  ClearOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  PlusOutlined,
   SendOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
-import { useList } from '@refinedev/core';
-import { Alert, Button, Form, Input, InputNumber, Select, Space, Table, Tabs, Tooltip, Typography } from 'antd';
-import { useMemo, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { z } from 'zod';
-
-import { detectPayload, previewOf } from '@/shared/format/detect';
-import { FormatViewer } from '@/shared/ui/FormatViewer';
-
-import type { KafkaMessage, Topic } from '../api/schemas';
-import { ProduceModal } from './ProduceModal';
-import { SearchPanel } from './SearchPanel';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  buildQuery,
-  conditionError,
-  EMPTY_SEARCH,
-  SEARCH_LIMIT_MAX,
-  type SearchState,
-  searchStateSchema,
-  VIEW_LIMIT_DEFAULT,
-} from './search-query';
+  Alert,
+  App,
+  Button,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Popconfirm,
+  Space,
+  Table,
+  Tabs,
+  Tag,
+  Typography,
+} from 'antd';
+import { useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
-type MessageRow = KafkaMessage & { id: string };
+import { formatBytes } from '@/shared/format/bytes';
 
-interface MessagesExtra {
-  scanned?: number;
-  complete?: boolean;
-  limitReached?: boolean;
-  [key: string]: unknown;
+import { alterTopicConfig, deleteTopic, fetchTopic, fetchTopics, purgeTopic, setPartitions } from '../api/kafka-api';
+import type { ConfigEntry, Topic } from '../api/schemas';
+import { ConfigTable } from '../cluster/ConfigTable';
+import { useCluster } from '../cluster/useCluster';
+import { GroupState, Lag } from '../groups/state';
+import { CopyMessageModal } from './CopyMessageModal';
+import { MessagesView, type MessageRow } from './MessagesView';
+import { type ProduceDraft, ProduceModal } from './ProduceModal';
+import { messageCount } from './TopicsPage';
+
+type Partition = Topic['partitions'][number];
+
+function draftOf(message: MessageRow): ProduceDraft {
+  const masked = message.headers.filter((header) => header.masked === true || header.value.text === undefined);
+  return {
+    key: message.key?.text,
+    value: message.value === null || message.value === undefined ? null : message.value.text,
+    headers: message.headers
+      .filter((header) => !masked.includes(header))
+      .map((header) => ({ key: header.key, value: header.value.text ?? '' })),
+    note:
+      masked.length > 0
+        ? `${String(masked.length)} masked or binary headers were left out. Use Copy to send the message exactly as it is.`
+        : undefined,
+  };
 }
 
-const filterValuesSchema = z.object({
-  partition: z.number().int().optional(),
-  from: z.enum(['end', 'beginning', 'offset', 'timestamp']).default('end'),
-  offset: z.number().int().optional(),
-  timestamp: z.string().optional(),
-  limit: z.number().int().min(1).max(SEARCH_LIMIT_MAX).default(VIEW_LIMIT_DEFAULT),
-});
-
-type FilterValues = z.infer<typeof filterValuesSchema>;
-
-const viewSchema = z.object({
-  filters: filterValuesSchema.catch(filterValuesSchema.parse({})),
-  search: searchStateSchema.catch(EMPTY_SEARCH),
-});
-
-type View = z.infer<typeof viewSchema>;
-
-const DEFAULT_VIEW: View = viewSchema.parse({ search: EMPTY_SEARCH });
-
-function readView(raw: string | null): View {
-  if (!raw) return DEFAULT_VIEW;
-  try {
-    const parsed = viewSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : DEFAULT_VIEW;
-  } catch {
-    return DEFAULT_VIEW;
-  }
-}
-
-const FROM_OPTIONS = [
-  { value: 'end', label: 'From end (newest)' },
-  { value: 'beginning', label: 'From beginning' },
-  { value: 'offset', label: 'From offset' },
-  { value: 'timestamp', label: 'From date & time' },
-];
-
-interface RowDetailsProps {
-  message: MessageRow;
-  onFilterHeader: (key: string, value: string) => void;
-}
-
-function RowDetails({ message, onFilterHeader }: RowDetailsProps) {
+function EditSettingModal({
+  entry,
+  onClose,
+  onSave,
+}: {
+  entry: ConfigEntry;
+  onClose: () => void;
+  onSave: (value: string) => Promise<unknown>;
+}) {
+  const [form] = Form.useForm<{ value: string }>();
+  const [error, setError] = useState<string | null>(null);
   return (
-    <Tabs
-      items={[
-        { key: 'value', label: 'Value', children: <FormatViewer value={detectPayload(message.value)} /> },
-        {
-          key: 'headers',
-          label: `Headers (${String(message.headers.length)})`,
-          children: (
-            <Table
-              size="small"
-              pagination={false}
-              rowKey={(header, index) => `${header.key}:${String(index)}`}
-              dataSource={message.headers}
-              columns={[
-                { title: 'Key', dataIndex: 'key', width: 200 },
-                {
-                  title: 'Value',
-                  dataIndex: 'value',
-                  render: (value: KafkaMessage['headers'][number]['value']) => (
-                    <FormatViewer value={detectPayload(value)} />
-                  ),
-                },
-                {
-                  width: 48,
-                  render: (_: unknown, header: KafkaMessage['headers'][number]) => {
-                    const text = header.value.text;
-                    return text === undefined ? null : (
-                      <Tooltip title="Add a condition on this header">
-                        <Button
-                          size="small"
-                          aria-label={`Filter by header ${header.key}`}
-                          icon={<FilterOutlined />}
-                          onClick={() => {
-                            onFilterHeader(header.key, text);
-                          }}
-                        />
-                      </Tooltip>
-                    );
-                  },
-                },
-              ]}
-            />
-          ),
-        },
-        { key: 'key', label: 'Key', children: <FormatViewer value={detectPayload(message.key)} /> },
-      ]}
-    />
+    <Modal
+      title={entry.name}
+      open
+      okText="Save"
+      onCancel={onClose}
+      onOk={() => {
+        void form
+          .validateFields()
+          .then(({ value }) => onSave(value))
+          .then(onClose, (cause: unknown) => {
+            setError(cause instanceof Error ? cause.message : 'Check the value');
+          });
+      }}
+    >
+      <Form form={form} layout="vertical" initialValues={{ value: entry.value }}>
+        <Form.Item name="value" label="Value" rules={[{ required: true }]}>
+          <Input />
+        </Form.Item>
+      </Form>
+      {error && <Alert type="error" showIcon message={error} />}
+    </Modal>
   );
-}
-
-function toLocalInput(iso: string): string {
-  const date = new Date(iso);
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
 export function TopicPage() {
-  const { cluster = '', topic = '' } = useParams();
-  const [form] = Form.useForm<FilterValues>();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const applied = useMemo(() => readView(searchParams.get('view')), [searchParams]);
-  const [search, setSearch] = useState<SearchState>(applied.search);
-  const query = buildQuery(applied.search);
+  const { cluster, can } = useCluster();
+  const { topic = '' } = useParams();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') ?? 'messages';
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { message } = App.useApp();
+  const detail = useQuery({ queryKey: ['topic', cluster, topic], queryFn: () => fetchTopic(cluster, topic) });
+  const topics = useQuery({ queryKey: ['topics', cluster], queryFn: () => fetchTopics(cluster) });
+  const [draft, setDraft] = useState<ProduceDraft | null>(null);
+  const [copying, setCopying] = useState<MessageRow | null>(null);
+  const [editing, setEditing] = useState<ConfigEntry | null>(null);
+  const [isGrowing, setIsGrowing] = useState(false);
+  const [newCount, setNewCount] = useState<number | null>(null);
 
-  const [isApplyBlocked, setIsApplyBlocked] = useState(false);
+  const data = detail.data;
+  const partitions = data?.topic.partitions ?? [];
+  const isInternal = data?.topic.internal === true || topic.startsWith('__');
+  const canProduce = can('producer') && !isInternal;
+  const canAdmin = can('admin') && !isInternal;
 
-  const apply = (view: View) => {
-    const isInvalid = view.search.conditions.some((condition) => conditionError(condition) !== null);
-    setIsApplyBlocked(isInvalid);
-    if (isInvalid) return;
-    setSearchParams(
-      (params) => {
-        params.set('view', JSON.stringify(view));
-        return params;
-      },
-      { replace: true }
-    );
+  const refresh = (changed: string = topic) => {
+    void queryClient.invalidateQueries({ queryKey: ['topic', cluster, changed] });
+    void queryClient.invalidateQueries({ queryKey: ['topics', cluster] });
+    void queryClient.invalidateQueries({ predicate: (query) => query.queryKey.includes('messages') });
   };
-
-  const topics = useList<Topic>({
-    resource: 'topics',
-    pagination: { mode: 'off' },
-    meta: { cluster },
+  const fail = (error: Error) => {
+    void message.error(error.message);
+  };
+  const purge = useMutation({
+    mutationFn: () => purgeTopic(cluster, topic),
+    onSuccess: () => {
+      void message.success(`All messages of ${topic} deleted`);
+      refresh();
+    },
+    onError: fail,
   });
-  const partitions = topics.result.data.find((item) => item.name === topic)?.partitions ?? [];
-  const clusters = useList<{ id: string; readOnly: boolean }>({ resource: 'clusters', pagination: { mode: 'off' } });
-  const canProduce = clusters.result.data.some((item) => item.id === cluster && !item.readOnly);
-  const [isProducing, setIsProducing] = useState(false);
-
-  const messages = useList<MessageRow>({
-    resource: 'messages',
-    pagination: { mode: 'off' },
-    meta: query
-      ? { cluster, topic, ...applied.filters, limit: applied.search.limit, q: query, scan: applied.search.scan }
-      : { cluster, topic, ...applied.filters },
+  const remove = useMutation({
+    mutationFn: () => deleteTopic(cluster, topic),
+    onSuccess: () => {
+      void message.success(`Topic ${topic} deleted`);
+      void queryClient.invalidateQueries({ queryKey: ['topics', cluster] });
+      navigate(`/clusters/${encodeURIComponent(cluster)}/topics`);
+    },
+    onError: fail,
   });
-  const [expanded, setExpanded] = useState<readonly React.Key[]>([]);
-  const extra: MessagesExtra | undefined = messages.query.data;
-  const scanned = extra?.scanned ?? 0;
-  const isComplete = extra?.complete !== false;
-  const isLimitReached = extra?.limitReached === true;
-  const headerNames = useMemo(
-    () => [...new Set(messages.result.data.flatMap((message) => message.headers.map((header) => header.key)))].sort(),
-    [messages.result.data]
-  );
+  const grow = useMutation({
+    mutationFn: (count: number) => setPartitions(cluster, topic, count),
+    onSuccess: () => {
+      setIsGrowing(false);
+      refresh();
+    },
+  });
 
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Link to={{ pathname: '..', search: `?cluster=${encodeURIComponent(cluster)}` }}>← To topics</Link>
-      <Typography.Title level={3}>
-        {topic} <Typography.Text type="secondary">({cluster})</Typography.Text>
-      </Typography.Title>
-      <Form
-        form={form}
-        layout="inline"
-        initialValues={{
-          ...applied.filters,
-          timestamp: applied.filters.timestamp ? toLocalInput(applied.filters.timestamp) : undefined,
-        }}
-        onFinish={(values) => {
-          apply({
-            filters: { ...values, timestamp: values.timestamp ? new Date(values.timestamp).toISOString() : undefined },
-            search,
-          });
-        }}
-      >
-        <Form.Item
-          name="partition"
-          label="Partition"
-          dependencies={['from']}
-          rules={[
-            ({ getFieldValue }) => ({
-              validator: (_, value: number | undefined) =>
-                getFieldValue('from') === 'offset' && value === undefined
-                  ? Promise.reject(new Error('Partition is required'))
-                  : Promise.resolve(),
-            }),
-          ]}
-        >
-          <Select
-            allowClear
-            placeholder="All"
-            style={{ width: 100 }}
-            options={partitions.map((partition) => ({ value: partition.id, label: partition.id }))}
-          />
-        </Form.Item>
-        <Form.Item name="from" label="Start">
-          <Select style={{ width: 180 }} options={FROM_OPTIONS} />
-        </Form.Item>
-        <Form.Item noStyle shouldUpdate={(prev: FilterValues, next: FilterValues) => prev.from !== next.from}>
-          {({ getFieldValue }) =>
-            getFieldValue('from') === 'offset' ? (
-              <Form.Item name="offset" label="Offset" rules={[{ required: true, message: 'Enter an offset' }]}>
-                <InputNumber min={0} />
-              </Form.Item>
-            ) : getFieldValue('from') === 'timestamp' ? (
-              <Form.Item name="timestamp" label="Time" rules={[{ required: true, message: 'Enter a time' }]}>
-                <Input type="datetime-local" />
-              </Form.Item>
-            ) : null
-          }
-        </Form.Item>
-        <Form.Item
-          name="limit"
-          label="Limit"
-          tooltip="How many messages to show without a search. With a search, «Find at most» applies"
-        >
-          <InputNumber min={1} max={SEARCH_LIMIT_MAX} />
-        </Form.Item>
-        <Form.Item>
-          <Button type="primary" htmlType="submit">
-            Apply
-          </Button>
-        </Form.Item>
-        <Form.Item>
+      <Link to={`/clusters/${encodeURIComponent(cluster)}/topics`}>← To topics</Link>
+      <Space align="center" wrap style={{ width: '100%' }}>
+        <Typography.Title level={3} style={{ margin: 0 }}>
+          {topic}
+        </Typography.Title>
+        {isInternal && <Tag>internal</Tag>}
+        {data && (
+          <Typography.Text type="secondary">
+            {partitions.length} partitions · {data.topic.replicationFactor} replicas · ≈
+            {messageCount(data.topic).toLocaleString()} messages · {formatBytes(data.topic.size)}
+          </Typography.Text>
+        )}
+      </Space>
+      <Space wrap>
+        {canProduce && (
           <Button
-            icon={<ReloadOutlined />}
-            loading={messages.query.isFetching}
+            type="primary"
+            icon={<SendOutlined />}
             onClick={() => {
-              void messages.query.refetch();
+              setDraft({});
             }}
           >
-            Refresh
+            Produce
           </Button>
-        </Form.Item>
-        {canProduce && (
-          <Form.Item>
+        )}
+        {canAdmin && (
+          <>
             <Button
-              icon={<SendOutlined />}
+              icon={<PlusOutlined />}
               onClick={() => {
-                setIsProducing(true);
+                setNewCount(partitions.length + 1);
+                setIsGrowing(true);
               }}
             >
-              Produce
+              Add partitions
             </Button>
-          </Form.Item>
+            <Popconfirm
+              title={`Delete every message of ${topic}?`}
+              description="The topic and its settings stay. This cannot be undone."
+              okText="Delete messages"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => {
+                purge.mutate();
+              }}
+            >
+              <Button icon={<ClearOutlined />} loading={purge.isPending}>
+                Purge messages
+              </Button>
+            </Popconfirm>
+            <Popconfirm
+              title={`Delete topic ${topic}?`}
+              description="The topic and all its messages are deleted. This cannot be undone."
+              okText="Delete topic"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => {
+                remove.mutate();
+              }}
+            >
+              <Button danger icon={<DeleteOutlined />} loading={remove.isPending}>
+                Delete topic
+              </Button>
+            </Popconfirm>
+          </>
         )}
-      </Form>
-      {isProducing && (
+      </Space>
+      {detail.isError && (
+        <Alert type="error" showIcon message="Failed to load the topic" description={detail.error.message} />
+      )}
+      <Tabs
+        activeKey={tab}
+        onChange={(next) => {
+          setParams(
+            (current) => {
+              current.set('tab', next);
+              return current;
+            },
+            { replace: true }
+          );
+        }}
+        items={[
+          {
+            key: 'messages',
+            label: 'Messages',
+            children: (
+              <MessagesView
+                cluster={cluster}
+                topic={topic}
+                partitionIds={partitions.map((partition) => partition.id)}
+                canProduce={canProduce}
+                onResend={(row) => {
+                  setDraft(draftOf(row));
+                }}
+                onCopy={setCopying}
+              />
+            ),
+          },
+          {
+            key: 'partitions',
+            label: `Partitions (${String(partitions.length)})`,
+            children: (
+              <Table<Partition>
+                rowKey="id"
+                size="small"
+                dataSource={partitions}
+                pagination={{ pageSize: 100, hideOnSinglePage: true, showSizeChanger: false }}
+                columns={[
+                  { title: 'Partition', dataIndex: 'id', align: 'right' },
+                  {
+                    title: 'Leader',
+                    dataIndex: 'leader',
+                    render: (leader: number) => (leader < 0 ? <Tag color="red">offline</Tag> : leader),
+                  },
+                  { title: 'Replicas', dataIndex: 'replicas', render: (ids: number[]) => ids.join(', ') },
+                  {
+                    title: 'In sync',
+                    dataIndex: 'isr',
+                    render: (isr: number[], partition) =>
+                      isr.length < partition.replicas.length ? (
+                        <Tag color="warning" icon={<WarningOutlined />}>
+                          {isr.join(', ') || 'none'}
+                        </Tag>
+                      ) : (
+                        isr.join(', ')
+                      ),
+                  },
+                  {
+                    title: 'First offset',
+                    dataIndex: 'low',
+                    align: 'right',
+                    render: (low: number) => low.toLocaleString(),
+                  },
+                  {
+                    title: 'Next offset',
+                    dataIndex: 'high',
+                    align: 'right',
+                    render: (high: number) => high.toLocaleString(),
+                  },
+                  {
+                    title: 'Messages ≈',
+                    align: 'right',
+                    render: (_: unknown, partition) => (partition.high - partition.low).toLocaleString(),
+                  },
+                  { title: 'Size', dataIndex: 'size', align: 'right', render: (size: number) => formatBytes(size) },
+                ]}
+              />
+            ),
+          },
+          {
+            key: 'consumers',
+            label: `Consumers (${String(data?.consumers.length ?? 0)})`,
+            children: (
+              <Table
+                rowKey="group"
+                size="small"
+                dataSource={data?.consumers ?? []}
+                pagination={false}
+                locale={{ emptyText: 'No consumer group has offsets on this topic' }}
+                columns={[
+                  {
+                    title: 'Group',
+                    dataIndex: 'group',
+                    render: (group: string) => (
+                      <Link to={`/clusters/${encodeURIComponent(cluster)}/groups/${encodeURIComponent(group)}`}>
+                        {group}
+                      </Link>
+                    ),
+                  },
+                  { title: 'State', dataIndex: 'state', render: (state: string) => <GroupState state={state} /> },
+                  { title: 'Lag', dataIndex: 'lag', align: 'right', render: (lag: number) => <Lag lag={lag} /> },
+                ]}
+              />
+            ),
+          },
+          {
+            key: 'settings',
+            label: 'Settings',
+            children: (
+              <ConfigTable
+                items={data?.configs ?? []}
+                loading={detail.isLoading}
+                {...(canAdmin
+                  ? {
+                      action: (entry: ConfigEntry) => (
+                        <Space size={4}>
+                          <Button
+                            size="small"
+                            aria-label={`Edit ${entry.name}`}
+                            icon={<EditOutlined />}
+                            disabled={entry.sensitive}
+                            onClick={() => {
+                              setEditing(entry);
+                            }}
+                          />
+                          {!entry.isDefault && (
+                            <Popconfirm
+                              title={`Reset ${entry.name} to the default?`}
+                              onConfirm={() => {
+                                void alterTopicConfig(cluster, topic, {}, [entry.name]).then(() => {
+                                  refresh();
+                                }, fail);
+                              }}
+                            >
+                              <Button size="small">Reset</Button>
+                            </Popconfirm>
+                          )}
+                        </Space>
+                      ),
+                    }
+                  : {})}
+              />
+            ),
+          },
+        ]}
+      />
+      {draft && (
         <ProduceModal
           cluster={cluster}
           topic={topic}
+          topics={topics.data ?? []}
+          draft={Object.keys(draft).length > 0 ? draft : undefined}
           onClose={() => {
-            setIsProducing(false);
+            setDraft(null);
           }}
-          onProduced={() => {
-            setIsProducing(false);
-            void messages.query.refetch();
-            void topics.query.refetch();
+          onProduced={(target) => {
+            setDraft(null);
+            refresh(target);
           }}
         />
       )}
-      <SearchPanel
-        value={search}
-        headerNames={headerNames}
-        onChange={(next) => {
-          setSearch(next);
-          setIsApplyBlocked(false);
-        }}
-        onSubmit={() => {
-          form.submit();
-        }}
-      />
-      {isApplyBlocked && <Typography.Text type="danger">Fix the search conditions</Typography.Text>}
-      {topics.query.isError && (
-        <Alert type="error" showIcon message="Failed to load topics" description={topics.query.error.message} />
-      )}
-      {messages.query.isError && (
-        <Alert type="error" showIcon message="Failed to load messages" description={messages.query.error.message} />
-      )}
-      {query && messages.query.isSuccess && (
-        <Typography.Text type="secondary">
-          {`Found ${String(messages.result.data.length)} of ${scanned.toLocaleString()} scanned messages${isLimitReached ? '. Limit reached, search stopped' : ''}`}
-        </Typography.Text>
-      )}
-      {query && messages.query.isSuccess && !isComplete && (
-        <Alert
-          type="warning"
-          showIcon
-          message="Search timed out: not every message was scanned"
-          description="The result may be incomplete. Reduce «Depth» or pick a partition and start point closer to the messages you need."
+      {copying && (
+        <CopyMessageModal
+          cluster={cluster}
+          topic={topic}
+          partition={copying.partition}
+          offset={copying.offset}
+          topics={topics.data ?? []}
+          onClose={() => {
+            setCopying(null);
+          }}
+          onCopied={(target) => {
+            setCopying(null);
+            refresh(target);
+          }}
         />
       )}
-      <Table<MessageRow>
-        rowKey="id"
-        size="small"
-        loading={messages.query.isLoading}
-        dataSource={messages.result.data}
-        pagination={{ pageSize: 50, hideOnSinglePage: true, showSizeChanger: false }}
-        expandable={{
-          showExpandColumn: false,
-          expandedRowKeys: expanded,
-          onExpandedRowsChange: setExpanded,
-          expandedRowRender: (message) => (
-            <RowDetails
-              message={message}
-              onFilterHeader={(key, value) => {
-                const next = {
-                  ...search,
-                  conditions: [
-                    ...search.conditions,
-                    { field: 'header' as const, name: key, operator: 'equals' as const, value },
-                  ],
-                };
-                setSearch(next);
-                apply({ filters: applied.filters, search: next });
-              }}
-            />
-          ),
-        }}
-        columns={[
-          {
-            title: 'Time',
-            dataIndex: 'timestamp',
-            render: (value: string, message) => {
-              const isOpen = expanded.includes(message.id);
-              return (
-                <Button
-                  type="text"
-                  aria-expanded={isOpen}
-                  aria-label={`${isOpen ? 'Collapse' : 'Expand'} row ${new Date(value).toLocaleString()}`}
-                  icon={isOpen ? <MinusSquareOutlined /> : <PlusSquareOutlined />}
-                  onClick={() => {
-                    setExpanded(isOpen ? expanded.filter((key) => key !== message.id) : [...expanded, message.id]);
-                  }}
-                >
-                  {new Date(value).toLocaleString()}
-                </Button>
-              );
-            },
-          },
-          { title: 'Partition', dataIndex: 'partition', align: 'right' },
-          { title: 'Offset', dataIndex: 'offset', align: 'right' },
-          {
-            title: 'Key',
-            render: (_: unknown, message) => previewOf(message.key, 40),
-            ellipsis: true,
-          },
-          {
-            title: 'Value',
-            render: (_: unknown, message) => previewOf(message.value),
-            ellipsis: true,
-          },
-          { title: 'Headers', align: 'right', render: (_: unknown, message) => message.headers.length },
-        ]}
-      />
+      {editing && (
+        <EditSettingModal
+          entry={editing}
+          onClose={() => {
+            setEditing(null);
+          }}
+          onSave={(value) =>
+            alterTopicConfig(cluster, topic, { [editing.name]: value }, []).then(() => {
+              refresh();
+            })
+          }
+        />
+      )}
+      {isGrowing && (
+        <Modal
+          title="Add partitions"
+          open
+          okText="Save"
+          confirmLoading={grow.isPending}
+          onCancel={() => {
+            setIsGrowing(false);
+          }}
+          onOk={() => {
+            if (newCount) grow.mutate(newCount);
+          }}
+        >
+          <Typography.Paragraph type="secondary">
+            Kafka can only add partitions. Keys will map to different partitions than before, which breaks per-key
+            ordering for consumers that rely on it.
+          </Typography.Paragraph>
+          <Space>
+            New partition count
+            <InputNumber min={partitions.length + 1} value={newCount} onChange={setNewCount} />
+          </Space>
+          {grow.isError && <Alert style={{ marginTop: 16 }} type="error" showIcon message={grow.error.message} />}
+        </Modal>
+      )}
     </Space>
   );
 }

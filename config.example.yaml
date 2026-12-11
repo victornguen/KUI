@@ -9,7 +9,7 @@ clusters:
 
   - name: production
     brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
-    readOnly: true # hide and reject producing messages
+    readOnly: true # no changes at all: everyone is a viewer here
     tls:
       enabled: true
       caFile: /etc/kui/certs/ca.crt # optional: system roots otherwise
@@ -37,3 +37,20 @@ auth:
     allowedGroups: [kafka-users]
     groupsClaim: groups
     insecureSkipEmailVerified: false
+
+# Roles: viewer (browse), producer (+ produce), admin (+ topics, offsets,
+# schemas, connectors, ACLs, users). Every change is written to the log as
+# {"msg":"audit","user":...,"method":...,"path":...,"status":...}.
+access:
+  defaultRole: producer # users matching no rule, and everyone without SSO
+  rules: # need SSO; a user gets the highest matching role
+    - role: admin
+      clusters: ["local"] # glob patterns, all clusters when empty
+      groups: [kafka-admins]
+    - role: viewer
+      emailDomains: [contractor.example.com]
+
+# Hidden in everything KUI shows: list, search, live tail, export.
+masking:
+  headers: [token, authorization, "x-api-key"] # regular expressions, whole name
+  fields: [password, "card.*"] # JSON field names at any depth

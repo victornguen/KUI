@@ -15,7 +15,7 @@ clusters:
   - name: local
     brokers:
       - kafka:9092
-    # readOnly: true                         # disable producing messages
+    # readOnly: true                         # disable every change on this cluster
     # tls:
     #   enabled: true
     #   caFile: /etc/kui/certs/ca.crt        # optional, system roots otherwise
@@ -50,6 +50,28 @@ sso:
   # upgrades via `lookup`. Argo CD and `helm template` cannot use lookup, so the secret
   # would change on every render and log everyone out: set existingSecret there.
   existingSecret: ""
+
+# Who may change what. Roles: viewer (browse), producer (+ produce messages),
+# admin (+ topics, offsets, schemas, connectors, ACLs and users).
+access:
+  # Role of users matching no rule, and of everyone without SSO. Deleting topics
+  # and other admin actions are therefore off unless you opt in.
+  defaultRole: producer
+  # Rules need SSO. A user gets the highest role of the rules they match.
+  rules: []
+  # - role: admin
+  #   clusters: ["dev-*"]                # glob; all clusters when empty
+  #   groups: [kafka-admins]
+  #   emails: []
+  #   emailDomains: []
+
+# Hide sensitive data in everything KUI shows: list, search, live tail, export.
+masking:
+  # Header names (regular expressions, whole name, ignoring case). A JWT keeps its
+  # claims and loses the signature; other values are hidden.
+  headers: [token, authorization]
+  # JSON field names at any depth of keys and values, e.g. [password, "card.*"]
+  fields: []
 
 env: []
 #  - name: KAFKA_PASSWORD

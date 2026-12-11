@@ -1,13 +1,25 @@
 import { apiRequest } from '@/shared/api';
 
+import { z } from 'zod';
+
 import {
   checkQuerySchema,
   clustersSchema,
+  configsSchema,
+  groupSchema,
+  groupsSchema,
   kafkaMessagesSchema,
   meSchema,
+  overviewSchema,
   producedSchema,
+  topicDetailSchema,
   topicsSchema,
 } from './schemas';
+
+const done = z.unknown();
+const enc = encodeURIComponent;
+const clusterPath = (cluster: string) => `/clusters/${enc(cluster)}`;
+const topicPath = (cluster: string, topic: string) => `${clusterPath(cluster)}/topics/${enc(topic)}`;
 
 export interface MessagesQuery {
   cluster: string;
@@ -44,14 +56,82 @@ export function fetchMessages({ cluster, topic, partition, from, offset, timesta
 }
 
 export interface ProduceRequest {
+  partition?: number | null;
   key: string | null;
   value: string | null;
   headers: { key: string; value: string }[];
 }
 
 export function produceMessage(cluster: string, topic: string, message: ProduceRequest) {
-  const path = `/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(topic)}/messages`;
-  return apiRequest(path, producedSchema, message);
+  return apiRequest(`${topicPath(cluster, topic)}/messages`, producedSchema, { method: 'POST', body: message });
+}
+
+export function copyMessage(cluster: string, topic: string, partition: number, offset: number, target: string) {
+  const path = `${topicPath(cluster, topic)}/messages/${String(partition)}/${String(offset)}/copy`;
+  return apiRequest(path, producedSchema, { method: 'POST', body: { topic: target } });
+}
+
+export function fetchOverview(cluster: string) {
+  return apiRequest(`${clusterPath(cluster)}/overview`, overviewSchema);
+}
+
+export function fetchBrokerConfig(cluster: string, broker: number) {
+  return apiRequest(`${clusterPath(cluster)}/brokers/${String(broker)}/config`, configsSchema).then((r) => r.items);
+}
+
+export function fetchTopic(cluster: string, topic: string) {
+  return apiRequest(topicPath(cluster, topic), topicDetailSchema);
+}
+
+export interface NewTopic {
+  name: string;
+  partitions: number;
+  replicationFactor: number;
+  configs: Record<string, string>;
+}
+
+export function createTopic(cluster: string, topic: NewTopic) {
+  return apiRequest(`${clusterPath(cluster)}/topics`, done, { method: 'POST', body: topic });
+}
+
+export function deleteTopic(cluster: string, topic: string) {
+  return apiRequest(topicPath(cluster, topic), done, { method: 'DELETE' });
+}
+
+export function alterTopicConfig(cluster: string, topic: string, set: Record<string, string>, reset: string[]) {
+  return apiRequest(`${topicPath(cluster, topic)}/config`, done, { method: 'PATCH', body: { set, reset } });
+}
+
+export function setPartitions(cluster: string, topic: string, count: number) {
+  return apiRequest(`${topicPath(cluster, topic)}/partitions`, done, { method: 'PUT', body: { count } });
+}
+
+export function purgeTopic(cluster: string, topic: string, partitions: number[] = []) {
+  return apiRequest(`${topicPath(cluster, topic)}/purge`, done, { method: 'POST', body: { partitions } });
+}
+
+export function fetchGroups(cluster: string) {
+  return apiRequest(`${clusterPath(cluster)}/groups`, groupsSchema).then((r) => r.items);
+}
+
+export function fetchGroup(cluster: string, group: string) {
+  return apiRequest(`${clusterPath(cluster)}/groups/${enc(group)}`, groupSchema);
+}
+
+export interface OffsetReset {
+  topic: string;
+  partitions: number[];
+  to: 'earliest' | 'latest' | 'offset' | 'shift' | 'timestamp';
+  offset?: number | undefined;
+  timestamp?: string | undefined;
+}
+
+export function resetOffsets(cluster: string, group: string, reset: OffsetReset) {
+  return apiRequest(`${clusterPath(cluster)}/groups/${enc(group)}/reset`, done, { method: 'POST', body: reset });
+}
+
+export function deleteGroup(cluster: string, group: string) {
+  return apiRequest(`${clusterPath(cluster)}/groups/${enc(group)}`, done, { method: 'DELETE' });
 }
 
 export function checkQuery(q: string) {

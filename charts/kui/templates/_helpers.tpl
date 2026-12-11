@@ -33,6 +33,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 listen: ":8080"
 clusters:
   {{- required "at least one cluster is required in .Values.clusters" .Values.clusters | toYaml | nindent 2 }}
+access:
+  {{- .Values.access | toYaml | nindent 2 }}
+masking:
+  {{- .Values.masking | toYaml | nindent 2 }}
 {{- if .Values.sso.enabled }}
 auth:
   sessionSecret: ${KUI_SESSION_SECRET}

@@ -20,7 +20,44 @@ vi.mock('@/shared/ui/CodeEditor', () => ({
 
 const results: Record<string, unknown> = {
   '/api/v1/me': { authEnabled: true, email: 'user@example.com' },
-  '/api/v1/clusters': { items: [{ name: 'local' }, { name: 'prod' }] },
+  '/api/v1/clusters': {
+    items: [
+      { name: 'local', role: 'admin' },
+      { name: 'prod', role: 'viewer' },
+    ],
+  },
+  '/api/v1/clusters/local/topics/demo_topic': {
+    topic: { name: 'demo_topic', internal: false, partitions: [{ id: 0, low: 10, high: 25 }], replicationFactor: 1 },
+    configs: [
+      { name: 'retention.ms', value: '1000', source: 'DYNAMIC_TOPIC_CONFIG', isDefault: false, sensitive: false },
+    ],
+    consumers: [{ group: 'billing', state: 'Stable', lag: 7 }],
+  },
+  '/api/v1/clusters/local/groups': {
+    items: [
+      {
+        name: 'billing',
+        state: 'Empty',
+        protocolType: 'consumer',
+        protocol: '',
+        coordinator: 1,
+        members: [],
+        topicLag: { demo_topic: 7 },
+        lag: 7,
+      },
+    ],
+  },
+  '/api/v1/clusters/local/groups/billing': {
+    name: 'billing',
+    state: 'Empty',
+    protocolType: 'consumer',
+    protocol: '',
+    coordinator: 1,
+    members: [],
+    topicLag: { demo_topic: 7 },
+    lag: 7,
+    offsets: [{ topic: 'demo_topic', partition: 0, committed: 18, start: 10, end: 25, lag: 7 }],
+  },
   '/api/v1/clusters/local/topics': {
     items: [
       { name: 'demo_topic', internal: false, partitions: [{ id: 0, low: 10, high: 25 }] },
@@ -50,6 +87,9 @@ function renderAt(path: string) {
     'fetch',
     fetchMock.mockImplementation((input, init) => {
       const url = typeof input === 'string' ? input : '';
+      if (init?.method !== undefined && init.method !== 'GET' && !url.endsWith('/messages')) {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
       if (init?.method === 'POST') {
         const produced = { partition: 0, offset: 15, timestamp: '2026-01-01T00:00:00.000Z' };
         return Promise.resolve(new Response(JSON.stringify(produced), { status: 201 }));
@@ -81,7 +121,10 @@ describe('Kafka pages', { timeout: 30000 }, () => {
   it('lists topics with the approximate message count', async () => {
     renderAt('/kafka?cluster=local');
 
-    expect(await screen.findByRole('link', { name: 'demo_topic' })).toHaveAttribute('href', '/kafka/local/demo_topic');
+    expect(await screen.findByRole('link', { name: 'demo_topic' })).toHaveAttribute(
+      'href',
+      '/clusters/local/topics/demo_topic'
+    );
     expect(screen.getByText('15')).toBeInTheDocument();
   });
 
@@ -163,10 +206,11 @@ describe('Kafka pages', { timeout: 30000 }, () => {
     fireEvent.change(screen.getByLabelText('Header value'), { target: { value: 'kui' } });
     fireEvent.click(screen.getByRole('button', { name: 'Produce' }));
 
-    expect(await screen.findByText('Produced to partition 0 at offset 15')).toBeInTheDocument();
+    expect(await screen.findByText('Produced to demo_topic, partition 0 at offset 15')).toBeInTheDocument();
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
     expect(post?.[0]).toBe('/api/v1/clusters/local/topics/demo_topic/messages');
     expect(JSON.parse(post?.[1]?.body as string)).toEqual({
+      partition: null,
       key: 'k2',
       value: '{"a":1}',
       headers: [{ key: 'source', value: 'kui' }],
@@ -185,11 +229,77 @@ describe('Kafka pages', { timeout: 30000 }, () => {
   });
 
   it('hides Produce on a read-only cluster', async () => {
-    results['/api/v1/clusters'] = { items: [{ name: 'local', readOnly: true }] };
+    results['/api/v1/clusters'] = { items: [{ name: 'local', role: 'viewer' }] };
     renderAt('/kafka/local/demo_topic');
 
     expect(await screen.findByText('k1')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /produce/i })).not.toBeInTheDocument();
-    results['/api/v1/clusters'] = { items: [{ name: 'local' }, { name: 'prod' }] };
+    results['/api/v1/clusters'] = {
+      items: [
+        { name: 'local', role: 'admin' },
+        { name: 'prod', role: 'viewer' },
+      ],
+    };
+  });
+
+  it('lists consumer groups with their lag', async () => {
+    renderAt('/clusters/local/groups');
+
+    expect(await screen.findByRole('link', { name: 'billing' })).toHaveAttribute(
+      'href',
+      '/clusters/local/groups/billing'
+    );
+    expect(screen.getByText('Empty')).toBeInTheDocument();
+    expect(screen.getByText('7')).toBeInTheDocument();
+  });
+
+  it('resets the offsets of an inactive group', async () => {
+    const fetchMock = renderAt('/clusters/local/groups/billing');
+
+    fireEvent.click(await screen.findByRole('button', { name: /reset offsets/i }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Latest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+      expect(call?.[0]).toBe('/api/v1/clusters/local/groups/billing/reset');
+      expect(JSON.parse(call?.[1]?.body as string)).toEqual({ topic: 'demo_topic', partitions: [], to: 'latest' });
+    });
+  });
+
+  it('creates a topic with settings', async () => {
+    const fetchMock = renderAt('/clusters/local/topics');
+
+    fireEvent.click(await screen.findByRole('button', { name: /create topic/i }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'audit' } });
+    fireEvent.click(screen.getByRole('button', { name: /add setting/i }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Setting name' }), { target: { value: 'retention.ms' } });
+    fireEvent.change(screen.getByLabelText('Setting value'), { target: { value: '60000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+      expect(call?.[0]).toBe('/api/v1/clusters/local/topics');
+      expect(JSON.parse(call?.[1]?.body as string)).toEqual({
+        name: 'audit',
+        partitions: 3,
+        replicationFactor: -1,
+        configs: { 'retention.ms': '60000' },
+      });
+    });
+  });
+
+  it('hides admin actions from viewers', async () => {
+    results['/api/v1/clusters'] = { items: [{ name: 'local', role: 'viewer' }] };
+    renderAt('/clusters/local/topics');
+
+    expect(await screen.findByRole('link', { name: 'demo_topic' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /create topic/i })).not.toBeInTheDocument();
+    results['/api/v1/clusters'] = {
+      items: [
+        { name: 'local', role: 'admin' },
+        { name: 'prod', role: 'viewer' },
+      ],
+    };
   });
 });

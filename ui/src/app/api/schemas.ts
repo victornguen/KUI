@@ -11,21 +11,115 @@ const list = <T extends z.ZodType>(item: T) =>
     .nullish()
     .transform((value) => value ?? []);
 
+export const roleSchema = z.enum(['viewer', 'producer', 'admin']).catch('viewer');
+export type Role = z.infer<typeof roleSchema>;
+
 export const clustersSchema = z.object({
-  items: list(z.object({ name: z.string(), readOnly: z.boolean().default(false) })),
+  items: list(z.object({ name: z.string(), role: roleSchema })),
 });
 
-export const producedSchema = z.object({ partition: z.number(), offset: z.number(), timestamp: z.string() });
+const partitionSchema = z.object({
+  id: z.number(),
+  low: z.number(),
+  high: z.number(),
+  leader: z.number().default(-1),
+  replicas: list(z.number()),
+  isr: list(z.number()),
+  size: z.number().default(-1),
+});
 
-export const topicsSchema = z.object({
-  items: list(
+const topicSchema = z.object({
+  name: z.string(),
+  internal: z.boolean(),
+  partitions: list(partitionSchema),
+  replicationFactor: z.number().default(0),
+  underReplicated: z.number().default(0),
+  size: z.number().default(-1),
+});
+
+export const configEntrySchema = z.object({
+  name: z.string(),
+  value: z.string(),
+  source: z.string(),
+  isDefault: z.boolean(),
+  sensitive: z.boolean(),
+});
+export type ConfigEntry = z.infer<typeof configEntrySchema>;
+
+export const topicDetailSchema = z.object({
+  topic: topicSchema,
+  configs: list(configEntrySchema),
+  consumers: list(z.object({ group: z.string(), state: z.string(), lag: z.number() })),
+});
+
+export const configsSchema = z.object({ items: list(configEntrySchema) });
+
+export const overviewSchema = z.object({
+  id: z.string(),
+  controller: z.number(),
+  topics: z.number(),
+  partitions: z.number(),
+  underReplicated: z.number(),
+  offline: z.number(),
+  brokers: list(
     z.object({
-      name: z.string(),
-      internal: z.boolean(),
-      partitions: list(z.object({ id: z.number(), low: z.number(), high: z.number() })),
+      id: z.number(),
+      host: z.string(),
+      port: z.number(),
+      rack: z.string().optional(),
+      controller: z.boolean(),
+      size: z.number(),
+      leaders: z.number(),
+      replicas: z.number(),
     })
   ),
 });
+export type Broker = z.infer<typeof overviewSchema>['brokers'][number];
+
+const groupOffsetSchema = z.object({
+  topic: z.string(),
+  partition: z.number(),
+  committed: z.number(),
+  start: z.number(),
+  end: z.number(),
+  lag: z.number(),
+  member: z.string().optional(),
+  error: z.string().optional(),
+});
+export type GroupOffset = z.infer<typeof groupOffsetSchema>;
+
+export const groupSchema = z.object({
+  name: z.string(),
+  state: z.string(),
+  protocolType: z.string(),
+  protocol: z.string(),
+  coordinator: z.number(),
+  members: list(
+    z.object({
+      id: z.string(),
+      instanceId: z.string().optional(),
+      clientId: z.string(),
+      host: z.string(),
+      assigned: z
+        .record(z.string(), z.array(z.number()))
+        .nullish()
+        .transform((value) => value ?? {}),
+    })
+  ),
+  topicLag: z
+    .record(z.string(), z.number())
+    .nullish()
+    .transform((value) => value ?? {}),
+  lag: z.number(),
+  offsets: list(groupOffsetSchema),
+  error: z.string().optional(),
+});
+export type Group = z.infer<typeof groupSchema>;
+export const groupsSchema = z.object({ items: list(groupSchema) });
+
+export const producedSchema = z.object({ partition: z.number(), offset: z.number(), timestamp: z.string() });
+
+export const topicsSchema = z.object({ items: list(topicSchema) });
 
 export const kafkaMessagesSchema = z.object({
   items: list(
@@ -35,7 +129,7 @@ export const kafkaMessagesSchema = z.object({
       timestamp: z.string(),
       key: payloadSchema.nullish(),
       value: payloadSchema.nullish(),
-      headers: list(z.object({ key: z.string(), value: payloadSchema })),
+      headers: list(z.object({ key: z.string(), value: payloadSchema, masked: z.boolean().optional() })),
     })
   ),
   scanned: z.number(),

@@ -19,6 +19,15 @@
   flex: 1;
 }
 
+.body {
+  min-height: calc(100vh - 64px);
+}
+
+.sider {
+  border-right: 1px solid var(--ant-color-border-secondary);
+}
+
 .content {
   padding: 24px;
+  min-width: 0;
 }

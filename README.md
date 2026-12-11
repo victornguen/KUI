@@ -1,13 +1,17 @@
 # KUI
 
-A fast web UI for browsing, searching and producing Kafka messages. One small container (Go backend plus a React UI), optional single sign-on through any OpenID Connect provider, and a Helm chart.
+A fast web UI for Kafka: browse, search and produce messages, watch consumer lag, manage topics and offsets. One small container (Go backend plus a React UI), optional single sign-on through any OpenID Connect provider, roles with an audit log, and a Helm chart.
 
 - **Topics** across any number of clusters, with partitions and approximate message counts.
 - **Messages** read from the end, the beginning, an offset or a point in time, without a consumer group and without committing offsets.
 - **Search** with a query language: `header.source=billing value.data.amount>100 -key:*`. It supports JSON paths, regular expressions, time ranges and AND/OR/NOT. Search from the end walks newest to oldest and stops once it has enough matches.
-- **Produce** messages with a key, headers and a text value (or a null tombstone). Set `readOnly: true` on a cluster to turn it off; every produced message is logged with the user's email.
+- **Produce** messages in a VS Code-like editor (JSON, XML, text) to any partition, edit and resend a message, copy one to another topic byte for byte, or export results as JSON.
+- **Consumer groups:** members, lag per partition, offset reset (earliest, latest, a time, an offset, or shift by N) and delete.
+- **Topics:** create with settings, edit settings, add partitions, purge messages, delete; partitions with leaders, replicas and in-sync replicas, sizes, and the groups consuming each topic.
+- **Brokers:** controller, racks, disk use, partition leadership and every broker setting; under-replicated and offline partitions at a glance.
+- **Roles and audit:** viewer, producer and admin per cluster from SSO groups or emails; every change is logged with the user.
 - **Viewers** for JSON (as a tree, including JSON nested inside strings), XML, JWT and binary data (as a hex dump).
-- **Safety:** `token` and `authorization` headers are masked. A JWT keeps its claims but loses its signature.
+- **Masking:** headers and JSON fields you choose are hidden everywhere: list, search, export. A JWT keeps its claims but loses its signature.
 - **Connectivity:** TLS, mTLS and SASL (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512).
 - **SSO** through OIDC: Keycloak, Okta, Auth0, Google, Entra ID, Dex and others. Access can be limited by email, email domain or group.
 
@@ -70,6 +74,7 @@ KUI reads a YAML file, passed as `-config path` or `KUI_CONFIG=path`. See [`conf
 | `KUI_CLUSTER_NAME` | Name of that cluster (default `default`) |
 | `KUI_LISTEN` | Listen address (default `:8080`) |
 | `KUI_STATIC_DIR` | Built UI directory (`/ui` in the image) |
+| `KUI_DEFAULT_ROLE` | `viewer`, `producer` (default) or `admin`: see Roles |
 
 ## Single sign-on
 
@@ -85,7 +90,37 @@ KUI reads a YAML file, passed as `-config path` or `KUI_CONFIG=path`. See [`conf
 
 The login uses the authorization code flow with PKCE, `state` and `nonce`. The session is an HMAC-signed, HttpOnly, SameSite=Lax cookie, and it is `Secure` when the redirect URL is HTTPS. `/auth/logout` clears it and calls the provider's `end_session_endpoint` if it has one. KUI discovers the provider at startup, so it will not start while the issuer URL is unreachable.
 
-Without SSO, anyone who can reach KUI can read every topic. In that case keep it on a private network or behind an authenticating proxy.
+Without SSO, anyone who can reach KUI can read every topic and gets `access.defaultRole`. In that case keep it on a private network or behind an authenticating proxy.
+
+## Roles and audit log
+
+| Role | May |
+| --- | --- |
+| `viewer` | browse topics, messages, groups and brokers |
+| `producer` | also produce, resend and copy messages |
+| `admin` | also create, change, purge and delete topics; reset offsets and delete groups |
+
+`access.defaultRole` (default `producer`) applies to everyone without SSO and to users matching no rule, so admin actions stay off until you opt in. Rules give a role to SSO users by email, email domain or group, on clusters matching glob patterns; a user gets the highest matching role. Roles are resolved at login, so a changed rule applies at the next login. `readOnly: true` on a cluster makes everyone a viewer there, and internal topics (`__…`) can never be changed.
+
+```yaml
+access:
+  defaultRole: viewer
+  rules:
+    - { role: admin, groups: [kafka-admins] }
+    - { role: producer, clusters: ["dev-*", "staging"], emailDomains: [example.com] }
+```
+
+Every change attempt, allowed or not, is logged as JSON: `{"msg":"audit","user":"alice@example.com","method":"DELETE","path":"/api/v1/clusters/dev/topics/orders","status":204}`.
+
+## Masking
+
+```yaml
+masking:
+  headers: [token, authorization, "x-api-.*"] # header names, regular expressions
+  fields: [password, "card.*"]                # JSON field names at any depth
+```
+
+Masking happens on the server before anything leaves it, and search sees masked data too, so it cannot be used to probe a hidden value. JSON inside string fields is masked as well. Without a `masking` block, `token` and `authorization` headers are masked. "Copy to topic" copies the original bytes on the server, so it works with masked messages without revealing them.
 
 ## Search syntax
 
