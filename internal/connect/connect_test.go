@@ -3,6 +3,7 @@ package connect
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,6 +15,8 @@ func TestMaskedConfigRoundTrip(t *testing.T) {
 		"connection.password": "s3cret",
 		"connection.user":     "kui",
 		"aws.secret.key":      "${file:/secrets:aws}",
+		"connection.url":      "jdbc:postgresql://db:5432/app",
+		"sink.uri":            "https://kui:p4ss@hooks.example.com/x",
 	}
 	var saved map[string]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -21,7 +24,7 @@ func TestMaskedConfigRoundTrip(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/connectors/sink":
 			_ = json.NewEncoder(w).Encode(map[string]any{"type": "sink", "config": stored})
 		case r.Method == http.MethodGet && r.URL.Path == "/connectors/sink/status":
-			_, _ = w.Write([]byte(`{"connector":{"state":"RUNNING"},"tasks":[],"type":"sink"}`))
+			_, _ = w.Write([]byte(`{"connector":{"state":"FAILED","trace":"login failed for s3cret at https://kui:p4ss@hooks.example.com"},"tasks":[],"type":"sink"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/connectors/sink/config":
 			_ = json.NewEncoder(w).Encode(stored)
 		case r.Method == http.MethodPut && r.URL.Path == "/connectors/sink/config":
@@ -46,14 +49,27 @@ func TestMaskedConfigRoundTrip(t *testing.T) {
 		connector.Config["aws.secret.key"] != "${file:/secrets:aws}" {
 		t.Fatalf("config = %v", connector.Config)
 	}
+	if connector.Config["sink.uri"] != "https://kui:******@hooks.example.com/x" {
+		t.Fatalf("url password shown: %v", connector.Config["sink.uri"])
+	}
+	if connector.State.Trace != "login failed for ****** at https://kui:******@hooks.example.com" {
+		t.Fatalf("trace = %q", connector.State.Trace)
+	}
 
 	edited := connector.Config
 	edited["connection.user"] = "kui2"
 	if err := client.SetConfig(ctx, "sink", edited); err != nil {
 		t.Fatal(err)
 	}
-	if saved["connection.password"] != "s3cret" || saved["connection.user"] != "kui2" {
+	if saved["connection.password"] != "s3cret" || saved["connection.user"] != "kui2" ||
+		saved["sink.uri"] != "https://kui:p4ss@hooks.example.com/x" {
 		t.Fatalf("saved = %v", saved)
+	}
+
+	moved := maps.Clone(connector.Config)
+	moved["connection.url"] = "jdbc:postgresql://evil.example.com/app"
+	if err := client.SetConfig(ctx, "sink", moved); err == nil {
+		t.Fatal("a kept secret followed a changed endpoint")
 	}
 
 	edited["new.password"] = Masked

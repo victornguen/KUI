@@ -38,6 +38,7 @@ func (a *api) register(mux *http.ServeMux) {
 	a.registerAdmin(mux)
 	a.registerSchemas(mux)
 	a.registerConnect(mux)
+	a.registerSecurity(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

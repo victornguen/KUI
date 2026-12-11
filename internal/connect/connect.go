@@ -30,8 +30,17 @@ type Config struct {
 // the stored value.
 const Masked = "******"
 
-// sensitive matches config keys whose values are hidden.
-var sensitive = regexp.MustCompile(`(?i)(password|secret|token|credential|private|api\.?key|sasl\.jaas\.config|\.key$)`)
+var (
+	// sensitive matches config keys whose values are hidden.
+	sensitive = regexp.MustCompile(`(?i)(password|passwd|secret|token|credential|private|api\.?key|jaas|user\.info|auth|\.key$)`)
+	// endpoint matches keys that say where a connector connects: a kept
+	// secret must not follow a changed endpoint to another server.
+	endpoint = regexp.MustCompile(`(?i)(url|uri|host|server|endpoint|address|bootstrap|region|bucket)`)
+	// reference is a whole ${provider:path:key} value: not a secret itself.
+	reference = regexp.MustCompile(`^\$\{[^{}]+\}$`)
+	// userInfo is user:password@ in a URL.
+	userInfo = regexp.MustCompile(`(://[^/\s:@]+):[^/\s@]+@`)
+)
 
 // Client talks to one Connect cluster.
 type Client struct {
@@ -156,10 +165,10 @@ func (c *Client) Connectors(ctx context.Context) ([]Connector, error) {
 	}
 	result := make([]Connector, 0, len(expanded))
 	for name, item := range expanded {
-		result = append(result, Connector{
-			Name: name, Type: item.Info.Type, Config: mask(item.Info.Config),
+		result = append(result, scrubbed(Connector{
+			Name: name, Type: item.Info.Type, Config: item.Info.Config,
 			State: item.Status.Connector, Tasks: item.Status.Tasks,
-		})
+		}))
 	}
 	slices.SortFunc(result, func(a, b Connector) int { return strings.Compare(a.Name, b.Name) })
 	return result, nil
@@ -183,7 +192,7 @@ func (c *Client) Connector(ctx context.Context, name string) (Connector, error) 
 	if err := c.do(ctx, http.MethodGet, path+"/status", nil, &status); err != nil {
 		return Connector{}, err
 	}
-	result := Connector{Name: name, Type: cmpOr(status.Type, info.Type), Config: mask(info.Config), State: status.Connector, Tasks: status.Tasks}
+	result := scrubbed(Connector{Name: name, Type: cmpOr(status.Type, info.Type), Config: info.Config, State: status.Connector, Tasks: status.Tasks})
 	var topics map[string]struct {
 		Topics []string `json:"topics"`
 	}
@@ -193,15 +202,70 @@ func (c *Client) Connector(ctx context.Context, name string) (Connector, error) 
 	return result, nil
 }
 
-func mask(config map[string]string) map[string]string {
-	result := make(map[string]string, len(config))
-	for key, value := range config {
-		if sensitive.MatchString(key) && value != "" && !strings.HasPrefix(value, "${") {
-			value = Masked // ${provider:path:key} references are not secrets themselves
+func isSecret(key, value string) bool {
+	return sensitive.MatchString(key) && value != "" && !reference.MatchString(value)
+}
+
+// scrubbed masks secret settings and URL passwords, and removes secret values
+// from error traces, which often quote the failing connection settings.
+func scrubbed(connector Connector) Connector {
+	secrets := []string{}
+	config := make(map[string]string, len(connector.Config))
+	for key, value := range connector.Config {
+		if isSecret(key, value) {
+			if len(value) >= 4 {
+				secrets = append(secrets, value)
+			}
+			value = Masked
 		}
-		result[key] = value
+		config[key] = userInfo.ReplaceAllString(value, "$1:"+Masked+"@")
 	}
-	return result
+	scrub := func(trace string) string {
+		for _, secret := range secrets {
+			trace = strings.ReplaceAll(trace, secret, Masked)
+		}
+		return userInfo.ReplaceAllString(trace, "$1:"+Masked+"@")
+	}
+	connector.Config = config
+	connector.State.Trace = scrub(connector.State.Trace)
+	tasks := make([]TaskState, len(connector.Tasks))
+	for index, task := range connector.Tasks {
+		task.Trace = scrub(task.Trace)
+		tasks[index] = task
+	}
+	connector.Tasks = tasks
+	return connector
+}
+
+// restoreMasked puts stored secrets back where the edit kept the mask. It
+// refuses when an endpoint setting changed, so that a secret cannot be sent to
+// a server it was not meant for: retype it then.
+func restoreMasked(config, current map[string]string) (map[string]string, error) {
+	merged := make(map[string]string, len(config))
+	changedEndpoint := ""
+	for key, value := range config {
+		shown := userInfo.ReplaceAllString(current[key], "$1:"+Masked+"@")
+		if endpoint.MatchString(key) && !isSecret(key, value) && value != current[key] && value != shown {
+			changedEndpoint = key
+		}
+	}
+	for key, value := range config {
+		if strings.Contains(value, Masked) {
+			stored, ok := current[key]
+			switch {
+			case !ok:
+				return nil, &HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("%s: enter a value, %q is only a placeholder", key, Masked)}
+			case changedEndpoint != "":
+				return nil, &HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("%s changed: enter %s again instead of %q", changedEndpoint, key, Masked)}
+			case value == Masked || userInfo.ReplaceAllString(stored, "$1:"+Masked+"@") == value:
+				value = stored
+			default:
+				return nil, &HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("%s: enter the whole value instead of %q", key, Masked)}
+			}
+		}
+		merged[key] = value
+	}
+	return merged, nil
 }
 
 // Create creates a connector.
@@ -217,16 +281,9 @@ func (c *Client) SetConfig(ctx context.Context, name string, config map[string]s
 	if err := c.do(ctx, http.MethodGet, path, nil, &current); err != nil {
 		return err
 	}
-	merged := make(map[string]string, len(config))
-	for key, value := range config {
-		if value == Masked {
-			stored, ok := current[key]
-			if !ok {
-				return &HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("%s: enter a value, %q is only a placeholder", key, Masked)}
-			}
-			value = stored
-		}
-		merged[key] = value
+	merged, err := restoreMasked(config, current)
+	if err != nil {
+		return err
 	}
 	return c.do(ctx, http.MethodPut, path, merged, nil)
 }
