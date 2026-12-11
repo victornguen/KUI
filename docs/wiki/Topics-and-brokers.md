@@ -16,7 +16,7 @@ Admins can:
 - **Purge messages:** deletes everything up to now; the topic stays.
 - **Delete** a topic.
 
-Internal topics (`__…`) can never be changed.
+Internal topics can never be changed: `__…` and `_…` names (`_schemas`, `_confluent-*`), Kafka Connect storage topics (`connect-configs`, `connect-offsets`, `connect-status` and similar), and any `protectedTopics` glob set on the cluster. A record written there would be a schema or a connector, which only admins may change through their own pages. Secret-looking fields in those topics are masked when read.
 
 ![Create topic](https://raw.githubusercontent.com/victornguen/KUI/main/docs/images/create-topic.png)
 ![Settings](https://raw.githubusercontent.com/victornguen/KUI/main/docs/images/topic-settings.png)

@@ -15,6 +15,8 @@ clusters:
   - name: production
     brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
     readOnly: true # no changes at all: everyone is a viewer here
+    # More topics nobody may change, besides __*, _*, and Connect storage topics:
+    protectedTopics: ["schemas-*"]
     tls:
       enabled: true
       caFile: /etc/kui/certs/ca.crt # optional: system roots otherwise

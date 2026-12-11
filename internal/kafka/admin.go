@@ -206,7 +206,7 @@ func (c *Clusters) CreateTopic(ctx context.Context, name string, topic NewTopic)
 	if err != nil {
 		return err
 	}
-	if Protected(topic.Name) {
+	if cluster.protected(topic.Name) {
 		return ErrProtected
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -228,7 +228,7 @@ func (c *Clusters) DeleteTopic(ctx context.Context, name, topic string) error {
 	if err != nil {
 		return err
 	}
-	if Protected(topic) {
+	if cluster.protected(topic) {
 		return ErrProtected
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -250,7 +250,7 @@ func (c *Clusters) AlterTopicConfig(ctx context.Context, name, topic string, set
 	if err != nil {
 		return err
 	}
-	if Protected(topic) {
+	if cluster.protected(topic) {
 		return ErrProtected
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -280,7 +280,7 @@ func (c *Clusters) SetPartitions(ctx context.Context, name, topic string, count 
 	if err != nil {
 		return err
 	}
-	if Protected(topic) {
+	if cluster.protected(topic) {
 		return ErrProtected
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -303,7 +303,7 @@ func (c *Clusters) Purge(ctx context.Context, name, topic string, partitions []i
 	if err != nil {
 		return err
 	}
-	if Protected(topic) {
+	if cluster.protected(topic) {
 		return ErrProtected
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)

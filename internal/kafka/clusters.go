@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -44,6 +46,9 @@ type ClusterConfig struct {
 	SchemaRegistry *schema.Config `yaml:"schemaRegistry"`
 	// Connect lists the Kafka Connect clusters that work with this cluster.
 	Connect []connect.Config `yaml:"connect"`
+	// ProtectedTopics are glob patterns of more topics nobody may change here,
+	// e.g. a Schema Registry kafkastore.topic with a custom name.
+	ProtectedTopics []string `yaml:"protectedTopics"`
 }
 
 // TLSConfig enables TLS to the brokers.
@@ -60,9 +65,11 @@ type cluster struct {
 	readOnly bool
 	registry *schema.Registry
 	connects []*connect.Client
-	options  []kgo.Opt
-	client   *kgo.Client
-	admin    *kadm.Client
+	// protectedTopics are glob patterns from the config.
+	protectedTopics []string
+	options         []kgo.Opt
+	client          *kgo.Client
+	admin           *kadm.Client
 }
 
 // Clusters holds long-lived clients of the configured clusters. The
@@ -80,6 +87,11 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 		options, err := clientOptions(config)
 		if err == nil && result.clusters[config.Name] != nil {
 			err = errors.New("duplicate cluster name")
+		}
+		for _, pattern := range config.ProtectedTopics {
+			if _, matchErr := path.Match(pattern, ""); err == nil && matchErr != nil {
+				err = fmt.Errorf("protectedTopics: bad pattern %q", pattern)
+			}
 		}
 		var registry *schema.Registry
 		if err == nil && config.SchemaRegistry != nil {
@@ -105,7 +117,7 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 			return nil, fmt.Errorf("kafka cluster %q: %w", config.Name, err)
 		}
 		result.names = append(result.names, config.Name)
-		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, connects: connects, options: options, client: client, admin: kadm.NewClient(client)}
+		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, connects: connects, protectedTopics: config.ProtectedTopics, options: options, client: client, admin: kadm.NewClient(client)}
 	}
 	return result, nil
 }
@@ -243,7 +255,7 @@ func (c *Clusters) Read(ctx context.Context, name string, query Query) (ReadResu
 		// A round from the end is read fully: inside it records go oldest to newest.
 		stopEarly := searching && query.From != FromEnd
 		done, err := cluster.scan(ctx, query.Topic, round, func(record Record) bool {
-			record = c.prepare(ctx, cluster, record)
+			record = c.prepare(ctx, cluster, query.Topic, record)
 			result.Scanned++
 			if searching && !query.Match(record) {
 				return true
@@ -323,7 +335,7 @@ func (c *Clusters) Produce(ctx context.Context, name, topic string, message Mess
 	if err != nil {
 		return Record{}, err
 	}
-	if Protected(topic) {
+	if cluster.protected(topic) {
 		return Record{}, ErrProtected
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -387,8 +399,37 @@ func (c *Clusters) Copy(ctx context.Context, name, topic string, partition int32
 	return c.Produce(ctx, name, target, Message{Key: found.Key, Value: found.Value, Headers: found.Headers})
 }
 
-// Protected reports whether a topic is internal to Kafka and must not be changed.
-func Protected(topic string) bool { return strings.HasPrefix(topic, "__") }
+// backingTopic matches the default storage topics of Kafka Connect
+// (connect-configs, connect-offsets, connect-status and named variants).
+var backingTopic = regexp.MustCompile(`(?i)connect.*[-_.](configs|offsets|status)$`)
+
+// Protected reports whether a topic belongs to Kafka or to a tool built on it
+// and must not be changed through KUI: "__" and "_" names (__consumer_offsets,
+// _schemas, _confluent-*, _connect-*) and Kafka Connect storage topics. Writing
+// them would bypass the admin role: a record in _schemas is a schema, one in a
+// Connect config topic is a connector.
+func Protected(topic string) bool {
+	return strings.HasPrefix(topic, "_") || backingTopic.MatchString(topic)
+}
+
+// protected adds the cluster's protectedTopics patterns to Protected.
+func (c *cluster) protected(topic string) bool {
+	if Protected(topic) {
+		return true
+	}
+	for _, pattern := range c.protectedTopics {
+		if matched, _ := path.Match(pattern, topic); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// secretFields masks secret-looking JSON fields when protected topics are
+// read: Connect stores connector settings, passwords included, in plain JSON.
+var secretFields = &Masker{fields: []*regexp.Regexp{
+	regexp.MustCompile(`(?i)^.*(password|passwd|secret|token|credential|private|api\.?key|jaas|user\.info|auth).*$|^.*\.key$`),
+}}
 
 func (c *cluster) topicExists(ctx context.Context, topic string) error {
 	ends, err := c.admin.ListEndOffsets(ctx, topic)
@@ -452,7 +493,7 @@ func (c *Clusters) Connect(name, connectName string) (*connect.Client, error) {
 
 // prepare decodes schema-encoded keys and values to JSON, then masks: masking
 // must see the decoded fields.
-func (c *Clusters) prepare(ctx context.Context, cluster *cluster, record Record) Record {
+func (c *Clusters) prepare(ctx context.Context, cluster *cluster, topic string, record Record) Record {
 	if cluster.registry != nil {
 		record.Key, record.KeySchema = cluster.registry.Decode(ctx, record.Key)
 		record.Value, record.ValueSchema = cluster.registry.Decode(ctx, record.Value)
@@ -462,6 +503,9 @@ func (c *Clusters) prepare(ctx context.Context, cluster *cluster, record Record)
 			record.Key = withheld(record.Key, record.KeySchema)
 			record.Value = withheld(record.Value, record.ValueSchema)
 		}
+	}
+	if cluster.protected(topic) {
+		record = secretFields.Apply(record)
 	}
 	return c.masker.Apply(record)
 }
@@ -605,7 +649,7 @@ func (c *Clusters) Tail(ctx context.Context, name, topic string, partition int32
 			}
 			fetches.EachRecord(func(record *kgo.Record) {
 				select {
-				case out <- c.prepare(ctx, cluster, toRecord(record)):
+				case out <- c.prepare(ctx, cluster, topic, toRecord(record)):
 				case <-ctx.Done():
 				}
 			})

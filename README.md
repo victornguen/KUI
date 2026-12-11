@@ -109,7 +109,7 @@ Without SSO, anyone who can reach KUI can read every topic and gets `access.defa
 | `producer` | also produce, resend and copy messages |
 | `admin` | also create, change, purge and delete topics; reset offsets and delete groups; manage schemas, connectors, ACLs and SCRAM users |
 
-`access.defaultRole` (default `producer`) applies to everyone without SSO and to users matching no rule, so admin actions stay off until you opt in. Rules give a role to SSO users by email, email domain or group, on clusters matching glob patterns; a user gets the highest matching role. Roles are resolved at login, so a changed rule applies at the next login. `readOnly: true` on a cluster makes everyone a viewer there, and internal topics (`__…`) can never be changed.
+`access.defaultRole` (default `producer`) applies to everyone without SSO and to users matching no rule, so admin actions stay off until you opt in. Rules give a role to SSO users by email, email domain or group, on clusters matching glob patterns; a user gets the highest matching role. Roles are resolved at login, so a changed rule applies at the next login. `readOnly: true` on a cluster makes everyone a viewer there, and internal topics can never be changed: `__…` and `_…` names (`_schemas`, `_confluent-*`), Kafka Connect storage topics (`connect-configs`, `connect-offsets`, `connect-status` and similar), and any `protectedTopics` glob set on the cluster. Writing them would bypass the admin role, since a record there is a schema or a connector. Secret-looking JSON fields in those topics are masked when read.
 
 ```yaml
 access:
