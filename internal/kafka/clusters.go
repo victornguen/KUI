@@ -381,6 +381,11 @@ func (c *Clusters) Copy(ctx context.Context, name, topic string, partition int32
 	if err != nil {
 		return Record{}, err
 	}
+	// Records of protected topics are masked on read by topic: a copy
+	// elsewhere would show their secrets.
+	if cluster.protected(topic) {
+		return Record{}, ErrProtected
+	}
 	if err := cluster.partitionExists(ctx, topic, partition); err != nil {
 		return Record{}, err
 	}
