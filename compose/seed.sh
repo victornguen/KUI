@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Demo data for the local try-out: topics, JSON, Avro and Protobuf messages,
+# a lagging consumer group, a connector, SCRAM users and ACLs.
+# Run after `docker compose up -d --build`, from the repository root.
+set -euo pipefail
+# curl -f: stop on the first failed API call rather than seed half the data.
+curl() { command curl -f "$@"; }
+cd "$(dirname "$0")/.."
+KUI=${KUI:-http://localhost:8080}
+API="$KUI/api/v1/clusters/local"
+JSON='Content-Type: application/json'
+kafka() { docker compose exec -T kafka /opt/kafka/bin/"$@"; }
+
+echo "waiting for KUI and Kafka..."
+until curl -s "$API/topics" >/dev/null 2>&1; do sleep 2; done
+
+topic() { curl -s -o /dev/null -X POST -H "$JSON" "$API/topics" -d "{\"name\":\"$1\",\"partitions\":$2,\"replicationFactor\":-1}"; }
+topic orders 3
+topic payments 2
+topic customers-avro 2
+topic shipments-proto 1
+topic orders-dlq 1
+
+echo "producing JSON messages..."
+# An unsigned demo JWT: the masking keeps its claims and hides the rest.
+TOKEN='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjaGVja291dC1zZXJ2aWNlIiwic2NvcGUiOiJvcmRlcnMud3JpdGUifQ.c2lnbmF0dXJl'
+statuses=(new paid shipped delivered cancelled)
+for i in $(seq 1 60); do
+  status=${statuses[$((i % 5))]}
+  amount=$(( (i * 37) % 500 + 10 )).$(( i % 100 ))
+  body=$(printf '{"key":"order-%d","value":"{\\"id\\":%d,\\"customer\\":\\"customer-%d\\",\\"status\\":\\"%s\\",\\"amount\\":%s,\\"items\\":[{\\"sku\\":\\"SKU-%d\\",\\"qty\\":%d}]}","headers":[{"key":"source","value":"checkout"},{"key":"authorization","value":"Bearer %s"},{"key":"trace-id","value":"trace-%04d"}]}' \
+    "$i" "$((1000 + i))" "$((i % 9))" "$status" "$amount" "$((i % 12))" "$((i % 3 + 1))" "$TOKEN" "$i")
+  curl -s -o /dev/null -X POST -H "$JSON" "$API/topics/orders/messages" -d "$body"
+done
+for i in $(seq 1 30); do
+  curl -s -o /dev/null -X POST -H "$JSON" "$API/topics/payments/messages" \
+    -d "{\"key\":\"payment-$i\",\"value\":\"{\\\"order\\\":$((1000 + i)),\\\"method\\\":\\\"card\\\",\\\"card\\\":{\\\"number\\\":\\\"4111 1111 1111 $(printf %04d "$i")\\\",\\\"holder\\\":\\\"Demo User\\\"}}\",\"headers\":[{\"key\":\"source\",\"value\":\"payments-gateway\"}]}"
+done
+
+echo "producing Avro and Protobuf messages..."
+python3 - <<'PY' > /tmp/kui-customers.jsonl
+import json
+names = ["Alice", "Bob", "Carol", "Dave", "Erin", "Frank", "Grace", "Heidi"]
+for i in range(24):
+    n = names[i % 8]
+    print(json.dumps({"id": 1000 + i, "name": n, "email": n.lower() + "@example.com",
+                      "tier": ["FREE", "PRO", "ENTERPRISE"][i % 3], "password": "demo-%d" % i,
+                      "signup": {"string": "2026-0%d-1%dT10:00:00Z" % (1 + i % 9, i % 10)} if i % 3 else None}))
+PY
+docker compose exec -T schema-registry kafka-avro-console-producer --bootstrap-server kafka:9092 --topic customers-avro \
+  --property schema.registry.url=http://localhost:8081 \
+  --property value.schema='{"type":"record","name":"Customer","namespace":"demo","fields":[{"name":"id","type":"long"},{"name":"name","type":"string"},{"name":"email","type":"string"},{"name":"tier","type":{"type":"enum","name":"Tier","symbols":["FREE","PRO","ENTERPRISE"]}},{"name":"password","type":"string"},{"name":"signup","type":["null","string"],"default":null}]}' \
+  < /tmp/kui-customers.jsonl >/dev/null 2>&1
+python3 - <<'PY' > /tmp/kui-shipments.jsonl
+import json
+for i in range(12):
+    print(json.dumps({"id": "SHP-%03d" % i, "order_id": 2000 + i, "carrier": ["DHL", "UPS", "FedEx"][i % 3],
+                      "weight_kg": 1.5 + i, "items": [{"sku": "SKU-%d" % (i * 3 + k), "qty": k + 1} for k in range(1 + i % 3)]}))
+PY
+docker compose exec -T schema-registry kafka-protobuf-console-producer --bootstrap-server kafka:9092 --topic shipments-proto \
+  --property schema.registry.url=http://localhost:8081 \
+  --property value.schema='syntax = "proto3"; package demo; message Shipment { string id = 1; int64 order_id = 2; string carrier = 3; double weight_kg = 4; repeated Item items = 5; message Item { string sku = 1; int32 qty = 2; } }' \
+  < /tmp/kui-shipments.jsonl >/dev/null 2>&1
+rm -f /tmp/kui-customers.jsonl /tmp/kui-shipments.jsonl
+
+echo "creating a consumer group with lag..."
+kafka kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --group billing-service \
+  --from-beginning --max-messages 25 >/dev/null 2>&1 || true
+kafka kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic payments --group fraud-check \
+  --from-beginning --max-messages 30 >/dev/null 2>&1 || true
+
+echo "creating a connector..."
+until curl -s http://localhost:28083/connector-plugins >/dev/null 2>&1; do sleep 2; done
+curl -s -o /dev/null -X POST -H "$JSON" http://localhost:28083/connectors -d '{"name":"orders-archive","config":{"connector.class":"org.apache.kafka.connect.file.FileStreamSinkConnector","topics":"orders","file":"/tmp/orders-archive.txt","tasks.max":"1","archive.password":"demo-secret"}}'
+
+echo "creating SCRAM users and ACLs..."
+for user in billing-service analytics; do
+  curl -s -o /dev/null -X PUT -H "$JSON" "$API/security/users/$user" -d '{"mechanism":"SCRAM-SHA-512","password":"demo-password"}'
+done
+acl() { curl -s -o /dev/null -X POST -H "$JSON" "$API/security/acls" -d "$1"; }
+acl '{"principal":"User:billing-service","host":"*","resourceType":"TOPIC","resourceName":"orders","pattern":"LITERAL","operation":"READ","permission":"ALLOW"}'
+acl '{"principal":"User:billing-service","host":"*","resourceType":"GROUP","resourceName":"billing-","pattern":"PREFIXED","operation":"READ","permission":"ALLOW"}'
+acl '{"principal":"User:analytics","host":"*","resourceType":"TOPIC","resourceName":"orders","pattern":"PREFIXED","operation":"READ","permission":"ALLOW"}'
+acl '{"principal":"User:analytics","host":"*","resourceType":"TOPIC","resourceName":"payments","pattern":"LITERAL","operation":"READ","permission":"DENY"}'
+echo "done: open $KUI"

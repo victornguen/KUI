@@ -245,7 +245,12 @@ func restoreMasked(config, current map[string]string) (map[string]string, error)
 	changedEndpoint := ""
 	for key, value := range config {
 		shown := userInfo.ReplaceAllString(current[key], "$1:"+Masked+"@")
-		if endpoint.MatchString(key) && !isSecret(key, value) && value != current[key] && value != shown {
+		if endpoint.MatchString(key) && value != Masked && value != current[key] && value != shown {
+			changedEndpoint = key
+		}
+	}
+	for key := range current {
+		if _, kept := config[key]; !kept && endpoint.MatchString(key) {
 			changedEndpoint = key
 		}
 	}

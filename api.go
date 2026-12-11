@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/twmb/franz-go/pkg/kerr"
 
@@ -78,8 +79,13 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, kerr.RecordListTooLarge), errors.Is(err, kerr.InvalidPrincipalType), errors.Is(err, kerr.UnsupportedSaslMechanism):
 		status = http.StatusBadRequest
 	}
-	if status == http.StatusNotFound && err == kafka.ErrNotFound { //nolint:errorlint // only the bare sentinel gets the generic text
-		writeError(w, status, "cluster, topic or partition not found")
+	if status == http.StatusNotFound && errors.Is(err, kafka.ErrNotFound) {
+		// "kafka: ... not found: no such ACL" reads better as "no such ACL".
+		message, wrapped := strings.CutPrefix(err.Error(), kafka.ErrNotFound.Error()+": ")
+		if !wrapped {
+			message = "cluster, topic or partition not found"
+		}
+		writeError(w, status, message)
 		return
 	}
 	if status >= http.StatusInternalServerError {

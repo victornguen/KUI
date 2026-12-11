@@ -11,6 +11,7 @@ import { AppLayout } from './layout/AppLayout';
 import { ClusterLayout, FirstCluster } from './layout/ClusterLayout';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { SchemasPage } from './schemas/SchemasPage';
+import { SecurityPage } from './security/SecurityPage';
 import { SubjectPage } from './schemas/SubjectPage';
 
 /** Links from before version 0.2 keep working. */
@@ -38,6 +39,7 @@ export function App() {
           <Route path="schemas/:subject" element={<SubjectPage />} />
           <Route path="connect" element={<ConnectPage />} />
           <Route path="connect/:connect/:connector" element={<ConnectorPage />} />
+          <Route path="security" element={<SecurityPage />} />
         </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>

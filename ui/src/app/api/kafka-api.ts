@@ -3,6 +3,8 @@ import { apiRequest } from '@/shared/api';
 import { z } from 'zod';
 
 import {
+  type Acl,
+  aclsSchema,
   checkQuerySchema,
   clustersSchema,
   configsSchema,
@@ -15,6 +17,7 @@ import {
   overviewSchema,
   pluginsSchema,
   producedSchema,
+  scramUsersSchema,
   subjectSchema,
   subjectsSchema,
   topicDetailSchema,
@@ -210,4 +213,30 @@ export function restartTask(cluster: string, connect: string, connector: string,
   return apiRequest(`${connectorPath(cluster, connect, connector)}/tasks/${String(task)}/restart`, done, {
     method: 'POST',
   });
+}
+
+const securityPath = (cluster: string) => `${clusterPath(cluster)}/security`;
+
+export function fetchAcls(cluster: string) {
+  return apiRequest(`${securityPath(cluster)}/acls`, aclsSchema);
+}
+
+export function createAcl(cluster: string, acl: Acl) {
+  return apiRequest(`${securityPath(cluster)}/acls`, done, { method: 'POST', body: acl });
+}
+
+export function deleteAcl(cluster: string, acl: Acl) {
+  return apiRequest(`${securityPath(cluster)}/acls/delete`, done, { method: 'POST', body: acl });
+}
+
+export function fetchScramUsers(cluster: string) {
+  return apiRequest(`${securityPath(cluster)}/users`, scramUsersSchema);
+}
+
+export function setScramPassword(cluster: string, user: string, body: { mechanism: string; password: string }) {
+  return apiRequest(`${securityPath(cluster)}/users/${enc(user)}`, done, { method: 'PUT', body });
+}
+
+export function deleteScramUser(cluster: string, user: string) {
+  return apiRequest(`${securityPath(cluster)}/users/${enc(user)}`, done, { method: 'DELETE' });
 }

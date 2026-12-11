@@ -334,7 +334,12 @@ func (c *Clusters) Produce(ctx context.Context, name, topic string, message Mess
 		record.Headers = append(record.Headers, kgo.RecordHeader{Key: header.Key, Value: header.Value})
 	}
 	client := cluster.client
-	if message.Partition != nil {
+	if message.Partition == nil {
+		// Without this check the client waits for the topic until the timeout.
+		if err := cluster.topicExists(ctx, topic); err != nil {
+			return Record{}, err
+		}
+	} else {
 		// The long-lived client picks partitions by key; a chosen partition
 		// needs a manual partitioner, so a short-lived client sends it.
 		if err := cluster.partitionExists(ctx, topic, *message.Partition); err != nil {
@@ -384,6 +389,17 @@ func (c *Clusters) Copy(ctx context.Context, name, topic string, partition int32
 
 // Protected reports whether a topic is internal to Kafka and must not be changed.
 func Protected(topic string) bool { return strings.HasPrefix(topic, "__") }
+
+func (c *cluster) topicExists(ctx context.Context, topic string) error {
+	ends, err := c.admin.ListEndOffsets(ctx, topic)
+	if err != nil {
+		return err
+	}
+	if partitions, ok := ends[topic]; !ok || partitions[-1].Err != nil {
+		return ErrNotFound
+	}
+	return nil
+}
 
 func (c *cluster) partitionExists(ctx context.Context, topic string, partition int32) error {
 	ends, err := c.admin.ListEndOffsets(ctx, topic)

@@ -1,6 +1,7 @@
 # Local try-out: a single-node Kafka, a Schema Registry, a Kafka Connect worker
 # and KUI on http://localhost:8080
 #   docker compose up --build
+#   ./compose/seed.sh        # optional demo data
 services:
   kafka:
     image: apache/kafka:4.1.1
@@ -18,6 +19,10 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # ACLs are checked, but clients here connect without a login (ANONYMOUS),
+      # which is a super user: fine for a local try-out only.
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:ANONYMOUS
 
   schema-registry:
     image: confluentinc/cp-schema-registry:7.9.1

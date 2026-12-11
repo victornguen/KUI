@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { App } from '@/app/App';
@@ -138,6 +138,24 @@ const results: Record<string, unknown> = {
     connector: { state: 'RUNNING', worker_id: 'w1' },
     tasks: [{ id: 0, state: 'RUNNING', worker_id: 'w1' }],
     topics: ['orders'],
+  },
+  '/api/v1/clusters/local/security/acls': {
+    enabled: true,
+    items: [
+      {
+        principal: 'User:billing',
+        host: '*',
+        resourceType: 'TOPIC',
+        resourceName: 'orders',
+        pattern: 'LITERAL',
+        operation: 'READ',
+        permission: 'ALLOW',
+      },
+    ],
+  },
+  '/api/v1/clusters/prod/security/acls': { enabled: false, items: [] },
+  '/api/v1/clusters/local/security/users': {
+    items: [{ user: 'billing', mechanisms: [{ mechanism: 'SCRAM-SHA-512', iterations: 8192 }] }],
   },
   '/api/v1/query/check': { error: { position: 3, message: 'unclosed quote' } },
 };
@@ -496,5 +514,52 @@ describe('Kafka pages', { timeout: 30000 }, () => {
       'db.password': '******',
       topics: 'orders,payments',
     });
+  });
+
+  it('creates an ACL', async () => {
+    const fetchMock = renderAt('/clusters/local/security');
+
+    expect(await screen.findByText('User:billing')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /new acl/i }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Principal'), { target: { value: 'User:analytics' } });
+    fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'payments' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+    });
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(call?.[0]).toBe('/api/v1/clusters/local/security/acls');
+    expect(JSON.parse(call?.[1]?.body as string)).toEqual({
+      principal: 'User:analytics',
+      host: '*',
+      resourceType: 'TOPIC',
+      resourceName: 'payments',
+      pattern: 'LITERAL',
+      operation: 'READ',
+      permission: 'ALLOW',
+    });
+  });
+
+  it('explains that ACLs are off without an authorizer', async () => {
+    renderAt('/clusters/prod/security');
+
+    expect(await screen.findByText('ACLs are off')).toBeInTheDocument();
+  });
+
+  it('sets a SCRAM password', async () => {
+    const fetchMock = renderAt('/clusters/local/security?tab=users');
+
+    fireEvent.click(await screen.findByRole('button', { name: /password/i }));
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'long-enough-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true);
+    });
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(call?.[0]).toBe('/api/v1/clusters/local/security/users/billing');
+    expect(JSON.parse(call?.[1]?.body as string)).toEqual({ mechanism: 'SCRAM-SHA-512', password: 'long-enough-1' });
   });
 });

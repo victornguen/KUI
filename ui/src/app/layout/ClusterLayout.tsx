@@ -4,6 +4,7 @@ import {
   DatabaseOutlined,
   ApiOutlined,
   FileTextOutlined,
+  SafetyOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
 import { Layout, Menu, Select } from 'antd';
@@ -18,6 +19,7 @@ const SECTIONS = [
   { key: 'groups', label: 'Consumer groups', icon: <TeamOutlined /> },
   { key: 'schemas', label: 'Schemas', icon: <FileTextOutlined />, needs: 'schemaRegistry' },
   { key: 'connect', label: 'Kafka Connect', icon: <ApiOutlined />, needs: 'connect' },
+  { key: 'security', label: 'Security', icon: <SafetyOutlined /> },
 ] as const;
 
 export function ClusterLayout() {

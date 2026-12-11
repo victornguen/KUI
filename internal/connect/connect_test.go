@@ -71,6 +71,11 @@ func TestMaskedConfigRoundTrip(t *testing.T) {
 	if err := client.SetConfig(ctx, "sink", moved); err == nil {
 		t.Fatal("a kept secret followed a changed endpoint")
 	}
+	removed := maps.Clone(connector.Config)
+	delete(removed, "connection.url")
+	if err := client.SetConfig(ctx, "sink", removed); err == nil {
+		t.Fatal("a kept secret survived a removed endpoint")
+	}
 
 	edited["new.password"] = Masked
 	if err := client.SetConfig(ctx, "sink", edited); err == nil {

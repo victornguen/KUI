@@ -208,3 +208,22 @@ export type ConnectCluster = z.infer<typeof connectClustersSchema>[number];
 export const pluginsSchema = z
   .object({ items: list(z.object({ class: z.string(), type: z.string(), version: z.string().default('') })) })
   .transform((body) => body.items);
+
+export const aclSchema = z.object({
+  principal: z.string(),
+  host: z.string(),
+  resourceType: z.string(),
+  resourceName: z.string(),
+  pattern: z.string(),
+  operation: z.string(),
+  permission: z.string(),
+});
+export type Acl = z.infer<typeof aclSchema>;
+export const aclsSchema = z.object({ enabled: z.boolean(), items: list(aclSchema) });
+
+export const scramUserSchema = z.object({
+  user: z.string(),
+  mechanisms: list(z.object({ mechanism: z.string(), iterations: z.number() })),
+});
+export type ScramUser = z.infer<typeof scramUserSchema>;
+export const scramUsersSchema = z.object({ items: list(scramUserSchema) }).transform((body) => body.items);
