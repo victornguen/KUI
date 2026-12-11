@@ -456,8 +456,24 @@ func (c *Clusters) prepare(ctx context.Context, cluster *cluster, record Record)
 	if cluster.registry != nil {
 		record.Key, record.KeySchema = cluster.registry.Decode(ctx, record.Key)
 		record.Value, record.ValueSchema = cluster.registry.Decode(ctx, record.Value)
+		// Masking works on JSON: undecoded schema data would show masked
+		// fields in clear, so it is withheld while field rules exist.
+		if c.masker.HasFields() {
+			record.Key = withheld(record.Key, record.KeySchema)
+			record.Value = withheld(record.Value, record.ValueSchema)
+		}
 	}
 	return c.masker.Apply(record)
+}
+
+// Withheld replaces schema data that could not be decoded while masking is on.
+const Withheld = "<withheld: not decoded with its schema, so masking cannot apply>"
+
+func withheld(data []byte, decoded *schema.Decoded) []byte {
+	if decoded != nil && decoded.Error != "" {
+		return []byte(Withheld)
+	}
+	return data
 }
 
 func (c *Clusters) get(name string) (*cluster, error) {

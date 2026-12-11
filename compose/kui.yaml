@@ -1,0 +1,4 @@
+# Extra settings for the local try-out; the cluster comes from KUI_BROKERS.
+masking:
+  headers: [token, authorization]
+  fields: [password, "card"] # hidden in every view, search and export

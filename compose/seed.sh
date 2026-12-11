@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Demo data for the local try-out: topics, JSON, Avro and Protobuf messages,
 # a lagging consumer group, a connector, SCRAM users and ACLs.
-# Run after `docker compose up -d --build`, from the repository root.
+# Run after `docker compose up -d --build`, from any directory. Running it
+# again does nothing once the demo topics exist.
 set -euo pipefail
 # curl -f: stop on the first failed API call rather than seed half the data.
 curl() { command curl -f "$@"; }
@@ -11,16 +12,31 @@ API="$KUI/api/v1/clusters/local"
 JSON='Content-Type: application/json'
 kafka() { docker compose exec -T kafka /opt/kafka/bin/"$@"; }
 
-echo "waiting for KUI and Kafka..."
-until curl -s "$API/topics" >/dev/null 2>&1; do sleep 2; done
+# wait_for URL NAME: up to 3 minutes, as Kafka and Connect start slowly.
+wait_for() {
+  for _ in $(seq 1 90); do
+    curl -s "$1" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  echo "$2 did not come up: check docker compose logs" >&2
+  exit 1
+}
+wait_for "$API/topics" "KUI or Kafka"
+# empty TOPIC: true when the topic holds no messages yet, so a rerun skips it.
+empty() {
+  command curl -s "$API/topics/$1" | python3 -c 'import json, sys; sys.exit(sum(p["high"] for p in json.load(sys.stdin)["topic"]["partitions"]) > 0)'
+}
 
-topic() { curl -s -o /dev/null -X POST -H "$JSON" "$API/topics" -d "{\"name\":\"$1\",\"partitions\":$2,\"replicationFactor\":-1}"; }
+topic() { # 409: it exists already
+  command curl -s -o /dev/null -X POST -H "$JSON" "$API/topics" -d "{\"name\":\"$1\",\"partitions\":$2,\"replicationFactor\":-1}"
+}
 topic orders 3
 topic payments 2
 topic customers-avro 2
 topic shipments-proto 1
 topic orders-dlq 1
 
+if empty orders; then
 echo "producing JSON messages..."
 # An unsigned demo JWT: the masking keeps its claims and hides the rest.
 TOKEN='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjaGVja291dC1zZXJ2aWNlIiwic2NvcGUiOiJvcmRlcnMud3JpdGUifQ.c2lnbmF0dXJl'
@@ -37,6 +53,10 @@ for i in $(seq 1 30); do
     -d "{\"key\":\"payment-$i\",\"value\":\"{\\\"order\\\":$((1000 + i)),\\\"method\\\":\\\"card\\\",\\\"card\\\":{\\\"number\\\":\\\"4111 1111 1111 $(printf %04d "$i")\\\",\\\"holder\\\":\\\"Demo User\\\"}}\",\"headers\":[{\"key\":\"source\",\"value\":\"payments-gateway\"}]}"
 done
 
+fi
+
+wait_for http://localhost:28081/subjects "Schema Registry"
+if empty customers-avro; then
 echo "producing Avro and Protobuf messages..."
 python3 - <<'PY' > /tmp/kui-customers.jsonl
 import json
@@ -62,22 +82,25 @@ docker compose exec -T schema-registry kafka-protobuf-console-producer --bootstr
   --property value.schema='syntax = "proto3"; package demo; message Shipment { string id = 1; int64 order_id = 2; string carrier = 3; double weight_kg = 4; repeated Item items = 5; message Item { string sku = 1; int32 qty = 2; } }' \
   < /tmp/kui-shipments.jsonl >/dev/null 2>&1
 rm -f /tmp/kui-customers.jsonl /tmp/kui-shipments.jsonl
+fi
 
-echo "creating a consumer group with lag..."
+if ! command curl -sf "$API/groups/billing-service" >/dev/null; then
+echo "creating consumer groups with lag..."
 kafka kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --group billing-service \
   --from-beginning --max-messages 25 >/dev/null 2>&1 || true
 kafka kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic payments --group fraud-check \
   --from-beginning --max-messages 30 >/dev/null 2>&1 || true
+fi
 
 echo "creating a connector..."
-until curl -s http://localhost:28083/connector-plugins >/dev/null 2>&1; do sleep 2; done
-curl -s -o /dev/null -X POST -H "$JSON" http://localhost:28083/connectors -d '{"name":"orders-archive","config":{"connector.class":"org.apache.kafka.connect.file.FileStreamSinkConnector","topics":"orders","file":"/tmp/orders-archive.txt","tasks.max":"1","archive.password":"demo-secret"}}'
+wait_for http://localhost:28083/connector-plugins "Kafka Connect"
+command curl -s -o /dev/null -X POST -H "$JSON" http://localhost:28083/connectors -d '{"name":"orders-archive","config":{"connector.class":"org.apache.kafka.connect.file.FileStreamSinkConnector","topics":"orders","file":"/tmp/orders-archive.txt","tasks.max":"1","archive.password":"demo-secret"}}'
 
 echo "creating SCRAM users and ACLs..."
 for user in billing-service analytics; do
   curl -s -o /dev/null -X PUT -H "$JSON" "$API/security/users/$user" -d '{"mechanism":"SCRAM-SHA-512","password":"demo-password"}'
 done
-acl() { curl -s -o /dev/null -X POST -H "$JSON" "$API/security/acls" -d "$1"; }
+acl() { command curl -s -o /dev/null -X POST -H "$JSON" "$API/security/acls" -d "$1"; }
 acl '{"principal":"User:billing-service","host":"*","resourceType":"TOPIC","resourceName":"orders","pattern":"LITERAL","operation":"READ","permission":"ALLOW"}'
 acl '{"principal":"User:billing-service","host":"*","resourceType":"GROUP","resourceName":"billing-","pattern":"PREFIXED","operation":"READ","permission":"ALLOW"}'
 acl '{"principal":"User:analytics","host":"*","resourceType":"TOPIC","resourceName":"orders","pattern":"PREFIXED","operation":"READ","permission":"ALLOW"}'

@@ -29,6 +29,9 @@ type Masker struct {
 // MaskedValue replaces a masked JSON field.
 const MaskedValue = "***"
 
+// HasFields reports whether JSON field rules are configured.
+func (m *Masker) HasFields() bool { return m != nil && len(m.fields) > 0 }
+
 // NewMasker compiles the patterns.
 func NewMasker(config MaskingConfig) (*Masker, error) {
 	if config.Headers == nil {

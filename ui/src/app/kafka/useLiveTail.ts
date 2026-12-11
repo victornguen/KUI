@@ -44,7 +44,12 @@ export function useLiveTail(url: string | null): LiveTail {
     });
     source.addEventListener('error', (event) => {
       const data = (event as MessageEvent<string | undefined>).data;
-      let message = 'Connection lost, reconnecting…';
+      // EventSource retries a dropped stream by itself, but gives up for good
+      // on an error answer (429 too many tails, 404, 401 after logout).
+      let message =
+        source.readyState === EventSource.CLOSED
+          ? 'Live tail stopped: the server refused it (too many open tails, a missing topic or an expired login). Press Stop live and Live to retry.'
+          : 'Connection lost, reconnecting…';
       if (data) {
         try {
           message = (JSON.parse(data) as { error?: string }).error ?? message;

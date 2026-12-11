@@ -35,7 +35,7 @@ var (
 	sensitive = regexp.MustCompile(`(?i)(password|passwd|secret|token|credential|private|api\.?key|jaas|user\.info|auth|\.key$)`)
 	// endpoint matches keys that say where a connector connects: a kept
 	// secret must not follow a changed endpoint to another server.
-	endpoint = regexp.MustCompile(`(?i)(url|uri|host|server|endpoint|address|bootstrap|region|bucket)`)
+	endpoint = regexp.MustCompile(`(?i)(url|uri|host|server|endpoint|address|bootstrap|region|bucket|dsn|proxy|connection\.string|connector\.class)`)
 	// reference is a whole ${provider:path:key} value: not a secret itself.
 	reference = regexp.MustCompile(`^\$\{[^{}]+\}$`)
 	// userInfo is user:password@ in a URL.
