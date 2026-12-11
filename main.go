@@ -74,6 +74,9 @@ func expandEnv(node *yaml.Node) {
 	}
 }
 
+// maxTails bounds concurrent live tails across all users.
+const maxTails = 32
+
 func cmpOr(value, fallback string) string {
 	if value != "" {
 		return value
@@ -119,7 +122,7 @@ func run(configPath string, logger *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	(&api{clusters: clusters, auth: auth, logger: logger}).register(mux)
+	(&api{clusters: clusters, auth: auth, logger: logger, tails: make(chan struct{}, maxTails)}).register(mux)
 	auth.register(mux)
 	mux.Handle("/", spa(config.StaticDir))
 

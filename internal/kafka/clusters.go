@@ -484,3 +484,59 @@ func toRecord(record *kgo.Record) Record {
 		Headers:   headers,
 	}
 }
+
+// Tail streams new records of a topic, or of one partition, from its current
+// end until ctx ends. Records are masked. The first error is returned by wait
+// after the channel closes; a missing topic fails before streaming starts.
+func (c *Clusters) Tail(ctx context.Context, name, topic string, partition int32) (records <-chan Record, wait func() error, err error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	ends, err := cluster.admin.ListEndOffsets(checkCtx, topic)
+	if err != nil {
+		return nil, nil, err
+	}
+	if partitions, ok := ends[topic]; !ok || partitions[-1].Err != nil {
+		return nil, nil, ErrNotFound // an unknown topic is listed as partition -1
+	}
+	options := slices.Clone(cluster.options)
+	if partition == AllPartitions {
+		options = append(options, kgo.ConsumeTopics(topic), kgo.ConsumeResetOffset(kgo.NewOffset().AtEnd()))
+	} else {
+		if listed, ok := ends.Lookup(topic, partition); !ok || listed.Err != nil {
+			return nil, nil, ErrNotFound
+		}
+		options = append(options, kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: {partition: kgo.NewOffset().AtEnd()}}))
+	}
+	consumer, err := kgo.NewClient(options...)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make(chan Record, 256)
+	var failure error
+	go func() {
+		defer close(out)
+		defer consumer.Close()
+		for ctx.Err() == nil {
+			fetches := consumer.PollFetches(ctx)
+			for _, fetchErr := range fetches.Errors() {
+				if ctx.Err() == nil && failure == nil {
+					failure = fetchErr.Err
+				}
+			}
+			if failure != nil {
+				return
+			}
+			fetches.EachRecord(func(record *kgo.Record) {
+				select {
+				case out <- c.masker.Apply(toRecord(record)):
+				case <-ctx.Done():
+				}
+			})
+		}
+	}()
+	return out, func() error { return failure }, nil
+}

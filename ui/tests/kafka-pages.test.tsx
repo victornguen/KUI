@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { App } from '@/app/App';
@@ -301,5 +301,58 @@ describe('Kafka pages', { timeout: 30000 }, () => {
         { name: 'prod', role: 'viewer' },
       ],
     };
+  });
+
+  it('streams new messages in live mode', async () => {
+    const sources: { url: string; emit: (type: string, data: unknown) => void; closed: boolean }[] = [];
+    class FakeEventSource {
+      private readonly listeners = new Map<string, (event: MessageEvent<string>) => void>();
+      readonly record = {
+        url: '',
+        closed: false,
+        emit: (type: string, data: unknown) => {
+          this.listeners.get(type)?.(new MessageEvent(type, { data: JSON.stringify(data) }));
+        },
+      };
+      constructor(url: string) {
+        this.record.url = url;
+        sources.push(this.record);
+      }
+      addEventListener(type: string, listener: (event: MessageEvent<string>) => void) {
+        this.listeners.set(type, listener);
+      }
+      close() {
+        this.record.closed = true;
+      }
+    }
+    vi.stubGlobal('EventSource', FakeEventSource);
+    renderAt('/clusters/local/topics/demo_topic');
+
+    fireEvent.click(await screen.findByText('Live', { selector: 'button span' }));
+    await waitFor(() => {
+      expect(sources).toHaveLength(1);
+    });
+    expect(sources[0]?.url).toBe('/api/v1/clusters/local/topics/demo_topic/tail?');
+    act(() => {
+      sources[0]?.emit('ready', {});
+      sources[0]?.emit('messages', {
+        items: [
+          {
+            partition: 0,
+            offset: 99,
+            timestamp: '2026-01-01T11:00:00.000Z',
+            key: { text: 'live-key' },
+            value: null,
+            headers: [],
+          },
+        ],
+        skipped: 3,
+      });
+    });
+
+    expect(await screen.findByText('live-key')).toBeInTheDocument();
+    expect(screen.getByText(/Live: 1 new messages, 3 more skipped/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /stop live/i }));
+    expect(sources[0]?.closed).toBe(true);
   });
 });

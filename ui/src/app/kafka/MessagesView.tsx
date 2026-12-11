@@ -5,10 +5,12 @@ import {
   ReloadOutlined,
   CopyOutlined,
   DownloadOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
   EditOutlined,
 } from '@ant-design/icons';
 import { useList } from '@refinedev/core';
-import { Alert, Button, Form, Input, InputNumber, Select, Space, Table, Tabs, Tooltip, Typography } from 'antd';
+import { Alert, Badge, Button, Form, Input, InputNumber, Select, Space, Table, Tabs, Tooltip, Typography } from 'antd';
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
@@ -18,6 +20,7 @@ import { FormatViewer } from '@/shared/ui/FormatViewer';
 
 import type { KafkaMessage } from '../api/schemas';
 import { SearchPanel } from './SearchPanel';
+import { useLiveTail } from './useLiveTail';
 import {
   buildQuery,
   conditionError,
@@ -183,13 +186,24 @@ export function MessagesView({ cluster, topic, partitionIds, canProduce, onResen
     );
   };
 
+  const [isLive, setIsLive] = useState(false);
+  const liveParams = new URLSearchParams();
+  if (query) liveParams.set('q', query);
+  if (applied.filters.partition !== undefined) liveParams.set('partition', String(applied.filters.partition));
+  const live = useLiveTail(
+    isLive
+      ? `/api/v1/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(topic)}/tail?${liveParams.toString()}`
+      : null
+  );
   const messages = useList<MessageRow>({
     resource: 'messages',
     pagination: { mode: 'off' },
     meta: query
       ? { cluster, topic, ...applied.filters, limit: applied.search.limit, q: query, scan: applied.search.scan }
       : { cluster, topic, ...applied.filters },
+    queryOptions: { enabled: !isLive },
   });
+  const rows = isLive ? live.rows : messages.result.data;
   const [expanded, setExpanded] = useState<readonly React.Key[]>([]);
   const extra: MessagesExtra | undefined = messages.query.data;
   const scanned = extra?.scanned ?? 0;
@@ -276,17 +290,43 @@ export function MessagesView({ cluster, topic, partitionIds, canProduce, onResen
           </Button>
         </Form.Item>
         <Form.Item>
+          <Tooltip title="Show new messages as they arrive, with the search and partition above">
+            <Button
+              type={isLive ? 'primary' : 'default'}
+              danger={isLive}
+              icon={isLive ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+              onClick={() => {
+                setIsLive(!isLive);
+              }}
+            >
+              {isLive ? 'Stop live' : 'Live'}
+            </Button>
+          </Tooltip>
+        </Form.Item>
+        <Form.Item>
           <Button
             icon={<DownloadOutlined />}
-            disabled={messages.result.data.length === 0}
+            disabled={rows.length === 0}
             onClick={() => {
-              exportMessages(topic, messages.result.data);
+              exportMessages(topic, rows);
             }}
           >
             Export
           </Button>
         </Form.Item>
       </Form>
+      {isLive && (
+        <Space>
+          <Badge status={live.status === 'live' ? 'processing' : live.status === 'error' ? 'error' : 'default'} />
+          <Typography.Text type={live.status === 'error' ? 'danger' : 'secondary'}>
+            {live.status === 'error'
+              ? live.error
+              : live.status === 'connecting'
+                ? 'Connecting…'
+                : `Live: ${String(live.rows.length)} new messages${live.skipped > 0 ? `, ${live.skipped.toLocaleString()} more skipped (too fast to show)` : ''}`}
+          </Typography.Text>
+        </Space>
+      )}
       <SearchPanel
         value={search}
         headerNames={headerNames}
@@ -302,12 +342,12 @@ export function MessagesView({ cluster, topic, partitionIds, canProduce, onResen
       {messages.query.isError && (
         <Alert type="error" showIcon message="Failed to load messages" description={messages.query.error.message} />
       )}
-      {query && messages.query.isSuccess && (
+      {!isLive && query && messages.query.isSuccess && (
         <Typography.Text type="secondary">
           {`Found ${String(messages.result.data.length)} of ${scanned.toLocaleString()} scanned messages${isLimitReached ? '. Limit reached, search stopped' : ''}`}
         </Typography.Text>
       )}
-      {query && messages.query.isSuccess && !isComplete && (
+      {!isLive && query && messages.query.isSuccess && !isComplete && (
         <Alert
           type="warning"
           showIcon
@@ -318,8 +358,9 @@ export function MessagesView({ cluster, topic, partitionIds, canProduce, onResen
       <Table<MessageRow>
         rowKey="id"
         size="small"
-        loading={messages.query.isLoading}
-        dataSource={messages.result.data}
+        loading={!isLive && messages.query.isLoading}
+        dataSource={rows}
+        locale={isLive ? { emptyText: 'Waiting for new messages…' } : {}}
         pagination={{ pageSize: 50, hideOnSinglePage: true, showSizeChanger: false }}
         expandable={{
           showExpandColumn: false,

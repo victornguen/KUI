@@ -180,7 +180,7 @@ func (c *Clusters) ResetOffsets(ctx context.Context, name, group string, reset O
 	if err != nil {
 		return err
 	}
-	if _, ok := ends[reset.Topic]; !ok {
+	if partitions, ok := ends[reset.Topic]; !ok || partitions[-1].Err != nil {
 		return ErrNotFound
 	}
 	var committed kadm.OffsetResponses

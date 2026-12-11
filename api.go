@@ -20,6 +20,8 @@ type api struct {
 	clusters *kafka.Clusters
 	auth     *auth
 	logger   *slog.Logger
+	// tails bounds concurrent live tails: each is its own Kafka consumer.
+	tails chan struct{}
 }
 
 func (a *api) register(mux *http.ServeMux) {
@@ -29,6 +31,7 @@ func (a *api) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics/{topic}/messages", a.listMessages)
 	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages", a.write(RoleProducer, a.produceMessage))
 	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages/{partition}/{offset}/copy", a.write(RoleProducer, a.copyMessage))
+	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics/{topic}/tail", a.tail)
 	mux.HandleFunc("GET /api/v1/query/check", a.checkQuery)
 	a.registerAdmin(mux)
 }
@@ -224,6 +227,25 @@ func parseMessagesQuery(r *http.Request) (kafka.Query, error) {
 	return query, nil
 }
 
+func toMessageItem(record kafka.Record) messageItem {
+	message := messageItem{
+		Partition: record.Partition,
+		Offset:    record.Offset,
+		Timestamp: record.Timestamp.UTC().Format(timestampLayout),
+		Key:       kafka.EncodePayload(record.Key),
+		Value:     kafka.EncodePayload(record.Value),
+		Headers:   []headerItem{},
+	}
+	for _, header := range record.Headers {
+		value := kafka.Payload{}
+		if encoded := kafka.EncodePayload(header.Value); encoded != nil {
+			value = *encoded
+		}
+		message.Headers = append(message.Headers, headerItem{Key: header.Key, Value: value, Masked: header.Masked})
+	}
+	return message
+}
+
 func (a *api) listMessages(w http.ResponseWriter, r *http.Request) {
 	query, err := parseMessagesQuery(r)
 	if err != nil {
@@ -237,22 +259,7 @@ func (a *api) listMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]messageItem, 0, len(result.Records))
 	for _, record := range result.Records {
-		message := messageItem{
-			Partition: record.Partition,
-			Offset:    record.Offset,
-			Timestamp: record.Timestamp.UTC().Format(timestampLayout),
-			Key:       kafka.EncodePayload(record.Key),
-			Value:     kafka.EncodePayload(record.Value),
-			Headers:   []headerItem{},
-		}
-		for _, header := range record.Headers {
-			value := kafka.Payload{}
-			if encoded := kafka.EncodePayload(header.Value); encoded != nil {
-				value = *encoded
-			}
-			message.Headers = append(message.Headers, headerItem{Key: header.Key, Value: value, Masked: header.Masked})
-		}
-		items = append(items, message)
+		items = append(items, toMessageItem(record))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items, "scanned": result.Scanned, "complete": result.Complete, "limit_reached": result.LimitReached,
