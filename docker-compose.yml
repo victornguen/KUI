@@ -1,4 +1,5 @@
-# Local try-out: a single-node Kafka, a Schema Registry and KUI on http://localhost:8080
+# Local try-out: a single-node Kafka, a Schema Registry, a Kafka Connect worker
+# and KUI on http://localhost:8080
 #   docker compose up --build
 services:
   kafka:
@@ -29,6 +30,16 @@ services:
     depends_on:
       - kafka
 
+  connect:
+    image: apache/kafka:4.1.1
+    command: ["/opt/kafka/bin/connect-distributed.sh", "/etc/kui-demo/connect.properties"]
+    ports:
+      - "28083:8083"
+    volumes:
+      - ./compose/connect.properties:/etc/kui-demo/connect.properties:ro
+    depends_on:
+      - kafka
+
   kui:
     build: .
     ports:
@@ -37,8 +48,10 @@ services:
       KUI_BROKERS: kafka:9092
       KUI_CLUSTER_NAME: local
       KUI_SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      KUI_CONNECT_URL: http://connect:8083
       # Everyone may change everything: fine for a local try-out only.
       KUI_DEFAULT_ROLE: admin
     depends_on:
       - kafka
       - schema-registry
+      - connect

@@ -6,11 +6,14 @@ import {
   checkQuerySchema,
   clustersSchema,
   configsSchema,
+  connectClustersSchema,
+  connectorSchema,
   groupSchema,
   groupsSchema,
   kafkaMessagesSchema,
   meSchema,
   overviewSchema,
+  pluginsSchema,
   producedSchema,
   subjectSchema,
   subjectsSchema,
@@ -164,5 +167,47 @@ export function setCompatibility(cluster: string, subject: string, compatibility
 export function deleteSubject(cluster: string, subject: string, version?: number) {
   return apiRequest(`${subjectPath(cluster, subject)}${version ? `?version=${String(version)}` : ''}`, done, {
     method: 'DELETE',
+  });
+}
+
+const connectPath = (cluster: string, connect: string) => `${clusterPath(cluster)}/connect/${enc(connect)}`;
+const connectorPath = (cluster: string, connect: string, connector: string) =>
+  `${connectPath(cluster, connect)}/connectors/${enc(connector)}`;
+
+export function fetchConnectClusters(cluster: string) {
+  return apiRequest(`${clusterPath(cluster)}/connect`, connectClustersSchema);
+}
+
+export function fetchConnector(cluster: string, connect: string, connector: string) {
+  return apiRequest(connectorPath(cluster, connect, connector), connectorSchema);
+}
+
+export function fetchPlugins(cluster: string, connect: string) {
+  return apiRequest(`${connectPath(cluster, connect)}/plugins`, pluginsSchema);
+}
+
+export function createConnector(cluster: string, connect: string, name: string, config: Record<string, string>) {
+  return apiRequest(`${connectPath(cluster, connect)}/connectors`, done, { method: 'POST', body: { name, config } });
+}
+
+/** Values still equal to the mask keep what the connector has stored. */
+export function setConnectorConfig(
+  cluster: string,
+  connect: string,
+  connector: string,
+  config: Record<string, string>
+) {
+  return apiRequest(`${connectorPath(cluster, connect, connector)}/config`, done, { method: 'PUT', body: config });
+}
+
+export type ConnectorAction = 'pause' | 'resume' | 'restart' | 'delete';
+
+export function connectorAction(cluster: string, connect: string, connector: string, action: ConnectorAction) {
+  return apiRequest(`${connectorPath(cluster, connect, connector)}/${action}`, done, { method: 'POST' });
+}
+
+export function restartTask(cluster: string, connect: string, connector: string, task: number) {
+  return apiRequest(`${connectorPath(cluster, connect, connector)}/tasks/${String(task)}/restart`, done, {
+    method: 'POST',
   });
 }

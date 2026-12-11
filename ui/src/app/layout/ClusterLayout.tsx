@@ -2,6 +2,7 @@ import {
   ApartmentOutlined,
   ClusterOutlined,
   DatabaseOutlined,
+  ApiOutlined,
   FileTextOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
@@ -16,6 +17,7 @@ const SECTIONS = [
   { key: 'topics', label: 'Topics', icon: <DatabaseOutlined /> },
   { key: 'groups', label: 'Consumer groups', icon: <TeamOutlined /> },
   { key: 'schemas', label: 'Schemas', icon: <FileTextOutlined />, needs: 'schemaRegistry' },
+  { key: 'connect', label: 'Kafka Connect', icon: <ApiOutlined />, needs: 'connect' },
 ] as const;
 
 export function ClusterLayout() {

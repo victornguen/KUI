@@ -18,6 +18,7 @@ import (
 	"github.com/twmb/franz-go/pkg/sasl/plain"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 
+	"github.com/victornguen/KUI/internal/connect"
 	"github.com/victornguen/KUI/internal/schema"
 	"github.com/victornguen/KUI/internal/tlsconfig"
 )
@@ -41,6 +42,8 @@ type ClusterConfig struct {
 	// SchemaRegistry decodes Avro, Protobuf and JSON Schema messages and
 	// enables the schema browser.
 	SchemaRegistry *schema.Config `yaml:"schemaRegistry"`
+	// Connect lists the Kafka Connect clusters that work with this cluster.
+	Connect []connect.Config `yaml:"connect"`
 }
 
 // TLSConfig enables TLS to the brokers.
@@ -56,6 +59,7 @@ type SASLConfig struct {
 type cluster struct {
 	readOnly bool
 	registry *schema.Registry
+	connects []*connect.Client
 	options  []kgo.Opt
 	client   *kgo.Client
 	admin    *kadm.Client
@@ -81,6 +85,17 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 		if err == nil && config.SchemaRegistry != nil {
 			registry, err = schema.New(*config.SchemaRegistry)
 		}
+		var connects []*connect.Client
+		for _, connectConfig := range config.Connect {
+			var connectClient *connect.Client
+			if err == nil {
+				connectClient, err = connect.New(connectConfig)
+			}
+			if err == nil && slices.ContainsFunc(connects, func(other *connect.Client) bool { return other.Name() == connectConfig.Name }) {
+				err = fmt.Errorf("duplicate connect name %q", connectConfig.Name)
+			}
+			connects = append(connects, connectClient)
+		}
 		var client *kgo.Client
 		if err == nil {
 			client, err = kgo.NewClient(options...)
@@ -90,7 +105,7 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 			return nil, fmt.Errorf("kafka cluster %q: %w", config.Name, err)
 		}
 		result.names = append(result.names, config.Name)
-		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, options: options, client: client, admin: kadm.NewClient(client)}
+		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, connects: connects, options: options, client: client, admin: kadm.NewClient(client)}
 	}
 	return result, nil
 }
@@ -394,6 +409,29 @@ func (c *Clusters) Registry(name string) (*schema.Registry, error) {
 		return nil, ErrNoRegistry
 	}
 	return cluster.registry, nil
+}
+
+// Connects returns the cluster's Kafka Connect clusters.
+func (c *Clusters) Connects(name string) ([]*connect.Client, error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return nil, err
+	}
+	return cluster.connects, nil
+}
+
+// Connect returns one Kafka Connect cluster by name.
+func (c *Clusters) Connect(name, connectName string) (*connect.Client, error) {
+	connects, err := c.Connects(name)
+	if err != nil {
+		return nil, err
+	}
+	for _, client := range connects {
+		if client.Name() == connectName {
+			return client, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: no connect cluster %q", ErrNotFound, connectName)
 }
 
 // prepare decodes schema-encoded keys and values to JSON, then masks: masking

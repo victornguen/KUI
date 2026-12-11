@@ -1,6 +1,8 @@
 import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 
 import { OverviewPage } from './cluster/OverviewPage';
+import { ConnectorPage } from './connect/ConnectorPage';
+import { ConnectPage } from './connect/ConnectPage';
 import { GroupPage } from './groups/GroupPage';
 import { GroupsPage } from './groups/GroupsPage';
 import { TopicPage } from './kafka/TopicPage';
@@ -34,6 +36,8 @@ export function App() {
           <Route path="groups/:group" element={<GroupPage />} />
           <Route path="schemas" element={<SchemasPage />} />
           <Route path="schemas/:subject" element={<SubjectPage />} />
+          <Route path="connect" element={<ConnectPage />} />
+          <Route path="connect/:connect/:connector" element={<ConnectorPage />} />
         </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>

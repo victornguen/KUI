@@ -38,7 +38,14 @@ export const roleSchema = z.enum(['viewer', 'producer', 'admin']).catch('viewer'
 export type Role = z.infer<typeof roleSchema>;
 
 export const clustersSchema = z.object({
-  items: list(z.object({ name: z.string(), role: roleSchema, schemaRegistry: z.boolean().default(false) })),
+  items: list(
+    z.object({
+      name: z.string(),
+      role: roleSchema,
+      schemaRegistry: z.boolean().default(false),
+      connect: z.boolean().default(false),
+    })
+  ),
 });
 
 const partitionSchema = z.object({
@@ -174,3 +181,30 @@ export const meSchema = z.object({
 
 export type Topic = z.infer<typeof topicsSchema>['items'][number];
 export type KafkaMessage = z.infer<typeof kafkaMessagesSchema>['items'][number];
+
+const connectStateSchema = z.object({
+  state: z.string().default('UNKNOWN'),
+  worker_id: z.string().default(''),
+  trace: z.string().optional(),
+});
+
+export const connectorSchema = z.object({
+  name: z.string(),
+  type: z.string().default(''),
+  config: z.record(z.string(), z.string()).default({}),
+  connector: connectStateSchema.default({ state: 'UNKNOWN', worker_id: '' }),
+  tasks: list(connectStateSchema.extend({ id: z.number() })),
+  topics: z.array(z.string()).default([]),
+});
+export type Connector = z.infer<typeof connectorSchema>;
+
+export const connectClustersSchema = z
+  .object({
+    items: list(z.object({ name: z.string(), connectors: list(connectorSchema), error: z.string().optional() })),
+  })
+  .transform((body) => body.items);
+export type ConnectCluster = z.infer<typeof connectClustersSchema>[number];
+
+export const pluginsSchema = z
+  .object({ items: list(z.object({ class: z.string(), type: z.string(), version: z.string().default('') })) })
+  .transform((body) => body.items);

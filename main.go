@@ -17,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/victornguen/KUI/internal/connect"
 	"github.com/victornguen/KUI/internal/kafka"
 	"github.com/victornguen/KUI/internal/schema"
 )
@@ -56,6 +57,9 @@ func loadConfig(path string) (Config, error) {
 		}
 		if url := os.Getenv("KUI_SCHEMA_REGISTRY_URL"); url != "" {
 			cluster.SchemaRegistry = &schema.Config{URL: url}
+		}
+		if url := os.Getenv("KUI_CONNECT_URL"); url != "" {
+			cluster.Connect = []connect.Config{{Name: "connect", URL: url}}
 		}
 		config.Clusters = append(config.Clusters, cluster)
 	}

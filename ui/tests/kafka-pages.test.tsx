@@ -20,7 +20,7 @@ vi.mock('@/shared/ui/CodeEditor', () => ({
 
 const CLUSTERS = {
   items: [
-    { name: 'local', role: 'admin', schemaRegistry: true },
+    { name: 'local', role: 'admin', schemaRegistry: true, connect: true },
     { name: 'prod', role: 'viewer' },
   ],
 };
@@ -111,6 +111,33 @@ const results: Record<string, unknown> = {
     ],
     scanned: 1,
     complete: true,
+  },
+  '/api/v1/clusters/local/connect': {
+    items: [
+      {
+        name: 'main',
+        connectors: [
+          {
+            name: 'orders-archive',
+            type: 'sink',
+            config: { 'connector.class': 'org.example.FileSink', topics: 'orders' },
+            connector: { state: 'RUNNING', worker_id: 'w1' },
+            tasks: [
+              { id: 0, state: 'RUNNING', worker_id: 'w1' },
+              { id: 1, state: 'FAILED', worker_id: 'w1', trace: 'boom' },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  '/api/v1/clusters/local/connect/main/connectors/orders-archive': {
+    name: 'orders-archive',
+    type: 'sink',
+    config: { 'connector.class': 'org.example.FileSink', 'db.password': '******', topics: 'orders' },
+    connector: { state: 'RUNNING', worker_id: 'w1' },
+    tasks: [{ id: 0, state: 'RUNNING', worker_id: 'w1' }],
+    topics: ['orders'],
   },
   '/api/v1/query/check': { error: { position: 3, message: 'unclosed quote' } },
 };
@@ -435,5 +462,39 @@ describe('Kafka pages', { timeout: 30000 }, () => {
     expect(screen.getByRole('button', { name: 'Edit and resend' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /expand row/i }));
     expect(await screen.findByText('Value: orders-value')).toBeInTheDocument();
+  });
+
+  it('lists connectors and pauses one', async () => {
+    const fetchMock = renderAt('/clusters/local/topics');
+
+    fireEvent.click(await screen.findByRole('link', { name: 'Kafka Connect' }));
+    expect(await screen.findByText('1 failed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'orders-archive' }));
+    fireEvent.click(await screen.findByRole('button', { name: /pause/i }));
+
+    await waitFor(() => {
+      expect(requested(fetchMock, '/api/v1/clusters/local/connect/main/connectors/orders-archive/pause')).toHaveLength(
+        1
+      );
+    });
+  });
+
+  it('saves connector settings with masked secrets left as they are', async () => {
+    const fetchMock = renderAt('/clusters/local/connect/main/orders-archive');
+
+    const editor = await screen.findByLabelText<HTMLTextAreaElement>('Connector settings');
+    expect(editor.value).toContain('"db.password": "******"');
+    fireEvent.change(editor, { target: { value: editor.value.replace('"orders"', '"orders,payments"') } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true);
+    });
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(JSON.parse(call?.[1]?.body as string)).toEqual({
+      'connector.class': 'org.example.FileSink',
+      'db.password': '******',
+      topics: 'orders,payments',
+    });
   });
 });

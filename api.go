@@ -37,6 +37,7 @@ func (a *api) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/query/check", a.checkQuery)
 	a.registerAdmin(mux)
 	a.registerSchemas(mux)
+	a.registerConnect(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -76,7 +77,7 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		errors.Is(err, kerr.RecordListTooLarge), errors.Is(err, kerr.InvalidPrincipalType), errors.Is(err, kerr.UnsupportedSaslMechanism):
 		status = http.StatusBadRequest
 	}
-	if status == http.StatusNotFound && errors.Is(err, kafka.ErrNotFound) {
+	if status == http.StatusNotFound && err == kafka.ErrNotFound { //nolint:errorlint // only the bare sentinel gets the generic text
 		writeError(w, status, "cluster, topic or partition not found")
 		return
 	}
@@ -146,13 +147,16 @@ type item struct {
 	Role string `json:"role"`
 	// SchemaRegistry tells whether the schema browser is available.
 	SchemaRegistry bool `json:"schemaRegistry"`
+	// Connect tells whether Kafka Connect clusters are configured.
+	Connect bool `json:"connect"`
 }
 
 func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
 	items := []item{}
 	for _, name := range a.clusters.Names() {
 		_, registryErr := a.clusters.Registry(name)
-		items = append(items, item{Name: name, Role: a.role(r, name).String(), SchemaRegistry: registryErr == nil})
+		connects, _ := a.clusters.Connects(name)
+		items = append(items, item{Name: name, Role: a.role(r, name).String(), SchemaRegistry: registryErr == nil, Connect: len(connects) > 0})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
