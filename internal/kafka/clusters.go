@@ -164,8 +164,14 @@ func (c *Clusters) Close() {
 	}
 }
 
-// Topics returns the cluster topics with partition bounds, sorted by name.
+// Topics returns the cluster topics with partition bounds, replicas and
+// sizes, sorted by name.
 func (c *Clusters) Topics(ctx context.Context, name string) ([]Topic, error) {
+	return c.topics(ctx, name)
+}
+
+// topics describes the given topics, or all of them.
+func (c *Clusters) topics(ctx context.Context, name string, only ...string) ([]Topic, error) {
 	cluster, err := c.get(name)
 	if err != nil {
 		return nil, err
@@ -173,7 +179,12 @@ func (c *Clusters) Topics(ctx context.Context, name string) ([]Topic, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
-	details, err := cluster.admin.ListTopicsWithInternal(ctx)
+	var details kadm.TopicDetails
+	if len(only) == 0 {
+		details, err = cluster.admin.ListTopicsWithInternal(ctx)
+	} else {
+		details, err = cluster.admin.ListTopicsWithInternal(ctx, only...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -181,13 +192,29 @@ func (c *Clusters) Topics(ctx context.Context, name string) ([]Topic, error) {
 	if err != nil {
 		return nil, err
 	}
+	sizes := cluster.logDirSizes(ctx)
 	topics := make([]Topic, 0, len(details))
 	for _, detail := range details.Sorted() {
-		topic := Topic{Name: detail.Topic, Internal: detail.IsInternal, Partitions: []Partition{}}
+		if detail.Err != nil {
+			continue
+		}
+		topic := Topic{Name: detail.Topic, Internal: detail.IsInternal, Partitions: []Partition{}, Size: -1}
+		if sizes.partitions[detail.Topic] != nil {
+			topic.Size = 0
+		}
 		for _, partition := range detail.Partitions.Sorted() {
 			low, _ := starts.Lookup(detail.Topic, partition.Partition)
 			high, _ := ends.Lookup(detail.Topic, partition.Partition)
-			topic.Partitions = append(topic.Partitions, Partition{ID: partition.Partition, Low: low.Offset, High: high.Offset})
+			size, known := sizes.partitions[detail.Topic][partition.Partition]
+			if !known {
+				size = -1
+			} else if topic.Size >= 0 {
+				topic.Size += size
+			}
+			topic.Partitions = append(topic.Partitions, Partition{
+				ID: partition.Partition, Low: low.Offset, High: high.Offset,
+				Leader: partition.Leader, Replicas: partition.Replicas, ISR: partition.ISR, Size: size,
+			})
 		}
 		topics = append(topics, topic)
 	}

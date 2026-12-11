@@ -85,10 +85,12 @@ func (m *Masker) Apply(record Record) Record {
 // order of keys. Anything that is not JSON is returned as is; so is JSON
 // without matching fields, with its original formatting.
 func (m *Masker) maskJSON(data []byte) []byte {
-	if len(data) == 0 || (data[0] != '{' && data[0] != '[') || !json.Valid(data) {
+	// The UI shows JSON after whitespace or a BOM too, so mask it there as well.
+	trimmed := bytes.TrimLeft(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), " \t\r\n")
+	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') || !json.Valid(trimmed) {
 		return data
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.UseNumber()
 	var out bytes.Buffer
 	changed := false
@@ -102,6 +104,13 @@ func (m *Masker) maskJSON(data []byte) []byte {
 		}
 		delim, isDelim := token.(json.Delim)
 		if !isDelim {
+			// The UI also expands JSON nested in a string, so mask inside it.
+			if text, ok := token.(string); ok {
+				if masked := m.maskJSON([]byte(text)); string(masked) != text {
+					changed = true
+					token = string(masked)
+				}
+			}
 			writeToken(out, token)
 			return
 		}

@@ -118,6 +118,11 @@ func TestMaskFields(t *testing.T) {
 	assert.Equal(t, Redacted, string(record.Headers[0].Value))
 	assert.Equal(t, "t", string(record.Headers[1].Value), "custom header patterns replace the defaults")
 
+	padded := masker.Apply(Record{Value: []byte("\xef\xbb\xbf \n{\"password\":\"x\"}")})
+	assert.JSONEq(t, `{"password":"***"}`, string(padded.Value), "leading BOM and whitespace do not skip masking")
+	nested := masker.Apply(Record{Value: []byte(`{"payload":"{\"password\":\"x\",\"a\":1}"}`)})
+	assert.JSONEq(t, `{"payload":"{\"password\":\"***\",\"a\":1}"}`, string(nested.Value), "JSON inside strings is masked")
+
 	plain := masker.Apply(Record{Value: []byte("password=secret")})
 	assert.Equal(t, "password=secret", string(plain.Value), "non-JSON values are untouched")
 

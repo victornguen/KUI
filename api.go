@@ -30,6 +30,7 @@ func (a *api) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages", a.write(RoleProducer, a.produceMessage))
 	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages/{partition}/{offset}/copy", a.write(RoleProducer, a.copyMessage))
 	mux.HandleFunc("GET /api/v1/query/check", a.checkQuery)
+	a.registerAdmin(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -143,35 +144,6 @@ func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
 	items := []item{}
 	for _, name := range a.clusters.Names() {
 		items = append(items, item{Name: name, Role: a.role(r, name).String()})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
-}
-
-type partitionItem struct {
-	ID   int32 `json:"id"`
-	Low  int64 `json:"low"`
-	High int64 `json:"high"`
-}
-
-type topicItem struct {
-	Name       string          `json:"name"`
-	Internal   bool            `json:"internal"`
-	Partitions []partitionItem `json:"partitions"`
-}
-
-func (a *api) listTopics(w http.ResponseWriter, r *http.Request) {
-	topics, err := a.clusters.Topics(r.Context(), r.PathValue("cluster"))
-	if err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	items := make([]topicItem, 0, len(topics))
-	for _, topic := range topics {
-		next := topicItem{Name: topic.Name, Internal: topic.Internal, Partitions: make([]partitionItem, 0, len(topic.Partitions))}
-		for _, partition := range topic.Partitions {
-			next.Partitions = append(next.Partitions, partitionItem(partition))
-		}
-		items = append(items, next)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

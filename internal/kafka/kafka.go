@@ -112,6 +112,12 @@ type Partition struct {
 	ID   int32
 	Low  int64
 	High int64
+	// Leader is -1 when the partition is offline.
+	Leader   int32
+	Replicas []int32
+	ISR      []int32
+	// Size is the bytes of the largest replica, -1 if unknown.
+	Size int64
 }
 
 // Topic is a cluster topic.
@@ -119,6 +125,8 @@ type Topic struct {
 	Name       string
 	Internal   bool
 	Partitions []Partition
+	// Size is the bytes of all partitions (largest replica each), -1 if unknown.
+	Size int64
 }
 
 // Header is a record header.
