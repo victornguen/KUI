@@ -19,6 +19,8 @@ A fast web UI for Kafka: browse, search, tail and produce messages, watch consum
 - **Connectivity:** TLS, mTLS and SASL (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512).
 - **SSO** through OIDC: Keycloak, Okta, Auth0, Google, Entra ID, Dex and others. Access can be limited by email, email domain or group.
 
+Screenshots and guides for every page: [docs/wiki](docs/wiki/Home.md) (also on the [project wiki](https://github.com/victornguen/KUI/wiki)).
+
 ## Quick start
 
 ```sh
