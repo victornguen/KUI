@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -60,13 +59,15 @@ type auth struct {
 	ttl       time.Duration
 	secure    bool
 	now       func() time.Time
+	access    *access
 }
 
 // session is the signed content of the session cookie.
 type session struct {
-	Email   string `json:"email,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Expires int64  `json:"exp"`
+	Email   string            `json:"email,omitempty"`
+	Name    string            `json:"name,omitempty"`
+	Roles   map[string]string `json:"roles,omitempty"`
+	Expires int64             `json:"exp"`
 }
 
 // loginState is the signed content of the cookie that lives during a login.
@@ -232,9 +233,25 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied for "+user.Email, http.StatusForbidden)
 		return
 	}
+	user.Roles = a.access.resolve(a.identity(claims))
 	user.Expires = a.now().Add(a.ttl).Unix()
 	a.setCookie(w, sessionCookie, a.encode(user), a.ttl)
 	http.Redirect(w, r, state.Redirect, http.StatusFound)
+}
+
+// identity reads the ID token claims the allow-lists and roles look at.
+func (a *auth) identity(claims map[string]any) identity {
+	result := identity{}
+	result.email, _ = claims["email"].(string)
+	result.verified, _ = claims["email_verified"].(bool)
+	result.verified = result.verified || a.config.InsecureSkipEmailVerified
+	raw, _ := claims[a.config.GroupsClaim].([]any)
+	for _, group := range raw {
+		if name, ok := group.(string); ok {
+			result.groups = append(result.groups, name)
+		}
+	}
+	return result
 }
 
 // authorize applies the allow-lists to ID token claims.
@@ -246,25 +263,24 @@ func (a *auth) authorize(claims map[string]any) (session, bool) {
 	if len(config.AllowedEmails) == 0 && len(config.AllowedEmailDomains) == 0 && len(config.AllowedGroups) == 0 {
 		return user, true
 	}
-	verified, _ := claims["email_verified"].(bool)
-	if email != "" && (verified || config.InsecureSkipEmailVerified) {
-		lower := strings.ToLower(email)
-		if slices.ContainsFunc(config.AllowedEmails, func(allowed string) bool { return strings.EqualFold(allowed, lower) }) {
-			return user, true
-		}
-		if at := strings.LastIndex(lower, "@"); at >= 0 && slices.ContainsFunc(config.AllowedEmailDomains, func(domain string) bool {
-			return strings.EqualFold(strings.TrimPrefix(domain, "@"), lower[at+1:])
-		}) {
-			return user, true
-		}
+	return user, a.identity(claims).matches(config.AllowedEmails, config.AllowedEmailDomains, config.AllowedGroups)
+}
+
+// role is what the request's user may do on the cluster. Without SSO everyone
+// has the default role; a session from before roles existed is a viewer.
+func (a *auth) role(r *http.Request, cluster string) Role {
+	if !a.enabled() {
+		return a.access.defaultRole
 	}
-	groups, _ := claims[config.GroupsClaim].([]any)
-	for _, group := range groups {
-		if name, ok := group.(string); ok && slices.Contains(config.AllowedGroups, name) {
-			return user, true
-		}
+	user, ok := a.session(r)
+	if !ok {
+		return RoleNone
 	}
-	return user, false
+	role, err := parseRole(user.Roles[cluster])
+	if err != nil {
+		return RoleViewer
+	}
+	return role
 }
 
 func (a *auth) logout(w http.ResponseWriter, r *http.Request) {

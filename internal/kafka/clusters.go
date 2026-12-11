@@ -35,7 +35,8 @@ type ClusterConfig struct {
 	Brokers []string    `yaml:"brokers"`
 	TLS     *TLSConfig  `yaml:"tls"`
 	SASL    *SASLConfig `yaml:"sasl"`
-	// ReadOnly disables producing messages to this cluster.
+	// ReadOnly disables every change: producing, topics, offsets, schemas,
+	// connectors, ACLs and users.
 	ReadOnly bool `yaml:"readOnly"`
 }
 
@@ -68,11 +69,12 @@ type cluster struct {
 type Clusters struct {
 	names    []string
 	clusters map[string]*cluster
+	masker   *Masker
 }
 
-// New creates the cluster clients.
-func New(configs ...ClusterConfig) (*Clusters, error) {
-	result := &Clusters{clusters: make(map[string]*cluster, len(configs))}
+// New creates the cluster clients. Every record read goes through masker.
+func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
+	result := &Clusters{clusters: make(map[string]*cluster, len(configs)), masker: masker}
 	for _, config := range configs {
 		options, err := clientOptions(config)
 		if err == nil && result.clusters[config.Name] != nil {
@@ -149,7 +151,7 @@ func loadTLS(config TLSConfig) (*tls.Config, error) {
 // Names returns the configured clusters in configuration order.
 func (c *Clusters) Names() []string { return slices.Clone(c.names) }
 
-// ReadOnly reports whether producing to the cluster is disabled.
+// ReadOnly reports whether every change to the cluster is disabled.
 func (c *Clusters) ReadOnly(name string) bool {
 	cluster, ok := c.clusters[name]
 	return ok && cluster.readOnly
@@ -221,6 +223,7 @@ func (c *Clusters) Read(ctx context.Context, name string, query Query) (ReadResu
 		// A round from the end is read fully: inside it records go oldest to newest.
 		stopEarly := searching && query.From != FromEnd
 		done, err := cluster.scan(ctx, query.Topic, round, func(record Record) bool {
+			record = c.masker.Apply(record)
 			result.Scanned++
 			if searching && !query.Match(record) {
 				return true
@@ -286,24 +289,45 @@ func (c *cluster) scan(ctx context.Context, topic string, spans map[int32]Span, 
 	return stopped || len(stops) == 0, nil
 }
 
+// Message is a record to produce. A nil Partition lets the key pick it.
+type Message struct {
+	Partition *int32
+	Key       []byte
+	Value     []byte
+	Headers   []Header
+}
+
 // Produce writes one record and returns its partition, offset and timestamp.
-// The partition is chosen by the key; a nil key spreads records evenly.
-func (c *Clusters) Produce(ctx context.Context, name, topic string, key, value []byte, headers []Header) (Record, error) {
+func (c *Clusters) Produce(ctx context.Context, name, topic string, message Message) (Record, error) {
 	cluster, err := c.get(name)
 	if err != nil {
 		return Record{}, err
 	}
-	if cluster.readOnly {
-		return Record{}, ErrReadOnly
+	if Protected(topic) {
+		return Record{}, ErrProtected
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
-	record := &kgo.Record{Topic: topic, Key: key, Value: value}
-	for _, header := range headers {
+	record := &kgo.Record{Topic: topic, Key: message.Key, Value: message.Value}
+	for _, header := range message.Headers {
 		record.Headers = append(record.Headers, kgo.RecordHeader{Key: header.Key, Value: header.Value})
 	}
-	produced, err := cluster.client.ProduceSync(ctx, record).First()
+	client := cluster.client
+	if message.Partition != nil {
+		// The long-lived client picks partitions by key; a chosen partition
+		// needs a manual partitioner, so a short-lived client sends it.
+		if err := cluster.partitionExists(ctx, topic, *message.Partition); err != nil {
+			return Record{}, err
+		}
+		record.Partition = *message.Partition
+		options := append(slices.Clone(cluster.options), kgo.RecordPartitioner(kgo.ManualPartitioner()))
+		if client, err = kgo.NewClient(options...); err != nil {
+			return Record{}, err
+		}
+		defer client.Close()
+	}
+	produced, err := client.ProduceSync(ctx, record).First()
 	if errors.Is(err, kerr.UnknownTopicOrPartition) {
 		return Record{}, ErrNotFound
 	}
@@ -311,6 +335,45 @@ func (c *Clusters) Produce(ctx context.Context, name, topic string, key, value [
 		return Record{}, err
 	}
 	return Record{Partition: produced.Partition, Offset: produced.Offset, Timestamp: produced.Timestamp}, nil
+}
+
+// Copy produces the record at partition/offset of topic to target, byte for
+// byte with all headers, so masked or binary data survives.
+func (c *Clusters) Copy(ctx context.Context, name, topic string, partition int32, offset int64, target string) (Record, error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := cluster.partitionExists(ctx, topic, partition); err != nil {
+		return Record{}, err
+	}
+	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	var found *Record
+	if _, err := cluster.scan(readCtx, topic, map[int32]Span{partition: {Start: offset, Stop: offset + 1}}, func(record Record) bool {
+		found = &record
+		return false
+	}); err != nil {
+		return Record{}, err
+	}
+	if found == nil || found.Offset != offset {
+		return Record{}, ErrNotFound
+	}
+	return c.Produce(ctx, name, target, Message{Key: found.Key, Value: found.Value, Headers: found.Headers})
+}
+
+// Protected reports whether a topic is internal to Kafka and must not be changed.
+func Protected(topic string) bool { return strings.HasPrefix(topic, "__") }
+
+func (c *cluster) partitionExists(ctx context.Context, topic string, partition int32) error {
+	ends, err := c.admin.ListEndOffsets(ctx, topic)
+	if err != nil {
+		return err
+	}
+	if listed, ok := ends.Lookup(topic, partition); !ok || listed.Err != nil {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (c *Clusters) get(name string) (*cluster, error) {

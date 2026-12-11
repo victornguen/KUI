@@ -1,6 +1,7 @@
 package kafka_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -86,7 +87,9 @@ func TestRedactHeaders(t *testing.T) {
 		{Key: "token", Value: []byte("c2VjcmV0.cGFydA.dGFpbA")},
 	}
 
-	redacted := RedactHeaders(headers)
+	masker, err := NewMasker(MaskingConfig{})
+	require.NoError(t, err)
+	redacted := masker.Apply(Record{Headers: headers}).Headers
 
 	assert.Equal(t, "Bearer "+kept, string(redacted[0].Value))
 	assert.Equal(t, kept, string(redacted[1].Value))
@@ -94,6 +97,32 @@ func TestRedactHeaders(t *testing.T) {
 	assert.Equal(t, jwt, string(redacted[3].Value), "other headers are untouched")
 	assert.Equal(t, Redacted, string(redacted[4].Value), "dotted base64 that is not a JWT is hidden entirely")
 	assert.Equal(t, "Bearer "+jwt, string(headers[0].Value), "the source slice is untouched")
+	assert.True(t, redacted[0].Masked)
+	assert.False(t, redacted[3].Masked)
+}
+
+func TestMaskFields(t *testing.T) {
+	masker, err := NewMasker(MaskingConfig{Headers: []string{"x-api-.*"}, Fields: []string{"password", "card.*"}})
+	require.NoError(t, err)
+
+	record := masker.Apply(Record{
+		Key:     []byte(`{"user":"a"}`),
+		Value:   []byte(`{"z":1,"Password":"p<&>","nested":[{"cardNumber":{"n":"4111"}}],"note":"a<b"}`),
+		Headers: []Header{{Key: "X-API-Key", Value: []byte("k")}, {Key: "token", Value: []byte("t")}},
+	})
+
+	assert.JSONEq(t, `{"z":1,"Password":"***","nested":[{"cardNumber":"***"}],"note":"a<b"}`, string(record.Value))
+	assert.True(t, strings.HasPrefix(string(record.Value), `{"z":1,"Password"`), "key order is kept")
+	assert.Contains(t, string(record.Value), `"a<b"`, "no HTML escaping")
+	assert.Equal(t, `{"user":"a"}`, string(record.Key), "JSON without matching fields is untouched")
+	assert.Equal(t, Redacted, string(record.Headers[0].Value))
+	assert.Equal(t, "t", string(record.Headers[1].Value), "custom header patterns replace the defaults")
+
+	plain := masker.Apply(Record{Value: []byte("password=secret")})
+	assert.Equal(t, "password=secret", string(plain.Value), "non-JSON values are untouched")
+
+	_, err = NewMasker(MaskingConfig{Fields: []string{"("}})
+	require.Error(t, err)
 }
 
 func TestParseTime(t *testing.T) {

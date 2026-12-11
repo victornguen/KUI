@@ -18,8 +18,11 @@ import (
 // ErrNotFound — the cluster, topic or partition does not exist.
 var ErrNotFound = errors.New("kafka: cluster, topic or partition not found")
 
-// ErrReadOnly — the cluster is configured with readOnly: true.
-var ErrReadOnly = errors.New("kafka: cluster is read-only")
+// ErrProtected — internal topics (names starting with "__") cannot be changed.
+var ErrProtected = errors.New("kafka: internal topics cannot be changed")
+
+// ErrGroupActive — offsets can only be changed while a group has no members.
+var ErrGroupActive = errors.New("kafka: the group has active members; stop its consumers first")
 
 // AllPartitions in Query.Partition reads every partition of the topic.
 const AllPartitions int32 = -1
@@ -122,6 +125,8 @@ type Topic struct {
 type Header struct {
 	Key   string
 	Value []byte
+	// Masked: the value was hidden by masking rules.
+	Masked bool
 }
 
 // Record is a consumed record. Nil Key/Value means the value is absent.
@@ -193,18 +198,6 @@ func EncodePayload(value []byte) *Payload {
 
 // Redacted replaces a token signature or a value that does not look like a token.
 const Redacted = "<redacted>"
-
-// RedactHeaders masks `token` and `authorization` headers: a JWT keeps
-// header.payload and loses its signature; any other value is hidden entirely.
-func RedactHeaders(headers []Header) []Header {
-	result := slices.Clone(headers)
-	for index, header := range result {
-		if strings.EqualFold(header.Key, "token") || strings.EqualFold(header.Key, "authorization") {
-			result[index].Value = []byte(redactToken(string(header.Value)))
-		}
-	}
-	return result
-}
 
 func redactToken(value string) string {
 	prefix, token := "", value

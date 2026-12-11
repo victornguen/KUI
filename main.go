@@ -27,6 +27,8 @@ type Config struct {
 	StaticDir string                `yaml:"staticDir"`
 	Clusters  []kafka.ClusterConfig `yaml:"clusters"`
 	Auth      AuthConfig            `yaml:"auth"`
+	Access    AccessConfig          `yaml:"access"`
+	Masking   kafka.MaskingConfig   `yaml:"masking"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -53,6 +55,7 @@ func loadConfig(path string) (Config, error) {
 		})
 	}
 	config.Listen = cmpOr(os.Getenv("KUI_LISTEN"), config.Listen)
+	config.Access.DefaultRole = cmpOr(os.Getenv("KUI_DEFAULT_ROLE"), config.Access.DefaultRole)
 	config.StaticDir = cmpOr(os.Getenv("KUI_STATIC_DIR"), config.StaticDir)
 	if len(config.Clusters) == 0 {
 		return config, errors.New("no clusters configured: set clusters in the config file or KUI_BROKERS")
@@ -93,7 +96,11 @@ func run(configPath string, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	clusters, err := kafka.New(config.Clusters...)
+	masker, err := kafka.NewMasker(config.Masking)
+	if err != nil {
+		return err
+	}
+	clusters, err := kafka.New(masker, config.Clusters...)
 	if err != nil {
 		return err
 	}
@@ -105,6 +112,9 @@ func run(configPath string, logger *slog.Logger) error {
 	auth, err := newAuth(ctx, config.Auth)
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
+	}
+	if auth.access, err = newAccess(config.Access, clusters.Names(), auth.enabled()); err != nil {
+		return err
 	}
 
 	mux := http.NewServeMux()

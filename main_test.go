@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/victornguen/KUI/internal/kafka"
 )
 
 func testAuth(config OIDCConfig) *auth {
@@ -150,30 +153,84 @@ func TestLoadConfigExpandsEnvInValuesOnly(t *testing.T) {
 }
 
 func TestParseProduceRequest(t *testing.T) {
-	parse := func(contentType, body string) ([]byte, []byte, error) {
+	parse := func(body string) (kafka.Message, error) {
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/clusters/c/topics/t/messages", strings.NewReader(body))
-		r.Header.Set("Content-Type", contentType)
-		key, value, _, err := parseProduceRequest(httptest.NewRecorder(), r)
-		return key, value, err
+		return parseProduceRequest(httptest.NewRecorder(), r)
 	}
-	key, value, err := parse("application/json; charset=utf-8", `{"key":"k","value":"{\"a\":1}","headers":[{"key":"h","value":"v"}]}`)
+	message, err := parse(`{"key":"k","value":"{\"a\":1}","partition":2,"headers":[{"key":"h","value":"v"}]}`)
 	require.NoError(t, err)
-	assert.Equal(t, "k", string(key))
-	assert.JSONEq(t, `{"a":1}`, string(value))
+	assert.Equal(t, "k", string(message.Key))
+	assert.JSONEq(t, `{"a":1}`, string(message.Value))
+	assert.Equal(t, int32(2), *message.Partition)
 
-	key, value, err = parse("application/json", `{"value":null}`)
+	message, err = parse(`{"value":null}`)
 	require.NoError(t, err)
-	assert.Nil(t, key)
-	assert.Nil(t, value, "null value is a tombstone")
+	assert.Nil(t, message.Key)
+	assert.Nil(t, message.Value, "null value is a tombstone")
+	assert.Nil(t, message.Partition)
 
-	for name, bad := range map[string][2]string{
-		"form content type": {"application/x-www-form-urlencoded", `{"value":"x"}`},
-		"text content type": {"text/plain", `{"value":"x"}`},
-		"unknown field":     {"application/json", `{"valu":"x"}`},
-		"empty header key":  {"application/json", `{"headers":[{"key":"","value":"v"}]}`},
-		"too large":         {"application/json", `{"value":"` + strings.Repeat("x", maxProduceBody) + `"}`},
+	for name, bad := range map[string]string{
+		"unknown field":      `{"valu":"x"}`,
+		"empty header key":   `{"headers":[{"key":"","value":"v"}]}`,
+		"negative partition": `{"partition":-1}`,
+		"too large":          `{"value":"` + strings.Repeat("x", maxBody) + `"}`,
 	} {
-		_, _, err := parse(bad[0], bad[1])
+		_, err := parse(bad)
 		assert.Error(t, err, name)
 	}
+}
+
+func TestWriteGate(t *testing.T) {
+	clusters, err := kafka.New(nil, kafka.ClusterConfig{Name: "dev", Brokers: []string{"127.0.0.1:1"}},
+		kafka.ClusterConfig{Name: "prod", Brokers: []string{"127.0.0.1:1"}, ReadOnly: true})
+	require.NoError(t, err)
+	defer clusters.Close()
+	logs := &strings.Builder{}
+	authorization := testAuth(OIDCConfig{})
+	authorization.access, err = newAccess(AccessConfig{Rules: []AccessRule{{Role: "admin", Clusters: []string{"d*"}, Emails: []string{"admin@example.com"}}}},
+		clusters.Names(), true)
+	require.NoError(t, err)
+	a := &api{clusters: clusters, auth: authorization, logger: slog.New(slog.NewJSONHandler(logs, nil))}
+	handler := a.write(RoleAdmin, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+
+	call := func(cluster, contentType string, user *session) int {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/clusters/"+cluster+"/topics", strings.NewReader("{}"))
+		r.SetPathValue("cluster", cluster)
+		r.Header.Set("Content-Type", contentType)
+		if user != nil {
+			user.Expires = time.Now().Add(time.Hour).Unix()
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: authorization.encode(user)})
+		}
+		recorder := httptest.NewRecorder()
+		handler(recorder, r)
+		return recorder.Code
+	}
+	admin := func() *session {
+		return &session{Email: "admin@example.com", Roles: authorization.access.resolve(identity{email: "admin@example.com", verified: true})}
+	}
+	assert.Equal(t, http.StatusTeapot, call("dev", "application/json", admin()))
+	assert.Equal(t, http.StatusUnsupportedMediaType, call("dev", "text/plain", admin()), "cross-site form posts are refused")
+	assert.Equal(t, http.StatusForbidden, call("prod", "application/json", admin()), "readOnly caps every role")
+	other := &session{Email: "x@example.com", Roles: authorization.access.resolve(identity{email: "x@example.com", verified: true})}
+	assert.Equal(t, http.StatusForbidden, call("dev", "application/json", other), "default role is producer")
+	assert.Equal(t, http.StatusForbidden, call("dev", "application/json", &session{Email: "old@example.com"}), "a session without roles is a viewer")
+	assert.Contains(t, logs.String(), `"msg":"audit","user":"admin@example.com","method":"POST"`)
+}
+
+func TestAccess(t *testing.T) {
+	_, err := newAccess(AccessConfig{Rules: []AccessRule{{Role: "admin"}}}, nil, false)
+	require.Error(t, err, "rules need SSO")
+	_, err = newAccess(AccessConfig{DefaultRole: "root"}, nil, false)
+	require.Error(t, err)
+
+	access, err := newAccess(AccessConfig{DefaultRole: "viewer", Rules: []AccessRule{
+		{Role: "producer", Groups: []string{"devs"}},
+		{Role: "admin", Clusters: []string{"dev-*"}, EmailDomains: []string{"example.com"}},
+	}}, []string{"dev-1", "prod"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"dev-1": "admin", "prod": "producer"},
+		access.resolve(identity{email: "a@example.com", verified: true, groups: []string{"devs"}}))
+	assert.Equal(t, map[string]string{"dev-1": "producer", "prod": "producer"},
+		access.resolve(identity{email: "a@example.com", verified: false, groups: []string{"devs"}}), "unverified emails do not count")
+	assert.Equal(t, map[string]string{"dev-1": "viewer", "prod": "viewer"}, access.resolve(identity{}))
 }

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/twmb/franz-go/pkg/kerr"
+
 	"github.com/victornguen/KUI/internal/kafka"
 )
 
@@ -25,7 +27,8 @@ func (a *api) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/clusters", a.listClusters)
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics", a.listTopics)
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics/{topic}/messages", a.listMessages)
-	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages", a.produceMessage)
+	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages", a.write(RoleProducer, a.produceMessage))
+	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages/{partition}/{offset}/copy", a.write(RoleProducer, a.copyMessage))
 	mux.HandleFunc("GET /api/v1/query/check", a.checkQuery)
 }
 
@@ -39,17 +42,86 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
-func (a *api) kafkaError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, kafka.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "cluster, topic or partition not found")
+// statusError is an error of an HTTP upstream (Schema Registry, Kafka Connect)
+// or of request validation, carrying the status to answer with.
+type statusError interface{ HTTPStatus() int }
+
+// fail answers with the status that fits err: Kafka error codes are mapped
+// so the UI can tell "not allowed" or "already exists" from an outage.
+func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
+	var upstream statusError
+	status := http.StatusServiceUnavailable
+	switch {
+	case errors.As(err, &upstream):
+		status = upstream.HTTPStatus()
+	case errors.Is(err, kafka.ErrNotFound), errors.Is(err, kerr.UnknownTopicOrPartition), errors.Is(err, kerr.GroupIDNotFound),
+		errors.Is(err, kerr.ResourceNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, kafka.ErrProtected), errors.Is(err, kerr.TopicAuthorizationFailed), errors.Is(err, kerr.GroupAuthorizationFailed),
+		errors.Is(err, kerr.ClusterAuthorizationFailed), errors.Is(err, kerr.SecurityDisabled):
+		status = http.StatusForbidden
+	case errors.Is(err, kafka.ErrGroupActive), errors.Is(err, kerr.TopicAlreadyExists), errors.Is(err, kerr.NonEmptyGroup),
+		errors.Is(err, kerr.UnknownMemberID), errors.Is(err, kerr.RebalanceInProgress), errors.Is(err, kerr.DuplicateResource):
+		status = http.StatusConflict
+	case errors.Is(err, kerr.InvalidConfig), errors.Is(err, kerr.InvalidPartitions), errors.Is(err, kerr.InvalidReplicationFactor),
+		errors.Is(err, kerr.InvalidTopicException), errors.Is(err, kerr.PolicyViolation), errors.Is(err, kerr.InvalidRequest),
+		errors.Is(err, kerr.InvalidReplicaAssignment), errors.Is(err, kerr.InvalidRecord), errors.Is(err, kerr.MessageTooLarge),
+		errors.Is(err, kerr.RecordListTooLarge), errors.Is(err, kerr.InvalidPrincipalType), errors.Is(err, kerr.UnsupportedSaslMechanism):
+		status = http.StatusBadRequest
+	}
+	if status == http.StatusNotFound && errors.Is(err, kafka.ErrNotFound) {
+		writeError(w, status, "cluster, topic or partition not found")
 		return
 	}
-	if errors.Is(err, kafka.ErrReadOnly) {
-		writeError(w, http.StatusForbidden, "the cluster is read-only")
+	if status >= http.StatusInternalServerError {
+		a.logger.WarnContext(r.Context(), "request failed", slog.String("path", r.URL.Path), slog.Any("error", err))
+		writeError(w, status, "Kafka is unavailable: "+err.Error())
 		return
 	}
-	a.logger.WarnContext(r.Context(), "kafka request failed", slog.Any("error", err))
-	writeError(w, http.StatusServiceUnavailable, "Kafka is unavailable: "+err.Error())
+	writeError(w, status, err.Error())
+}
+
+// maxBody bounds request bodies; Kafka's default message.max.bytes is 1 MiB.
+const maxBody = 2 << 20
+
+// decodeJSON reads a JSON body, refusing unknown fields.
+func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return fmt.Errorf("invalid body: %w", err)
+	}
+	return nil
+}
+
+// role is the user's effective role on a cluster: readOnly caps it at viewer.
+func (a *api) role(r *http.Request, cluster string) Role {
+	role := a.auth.role(r, cluster)
+	if a.clusters.ReadOnly(cluster) {
+		role = min(role, RoleViewer)
+	}
+	return role
+}
+
+// write guards a handler that changes something. It refuses cross-site
+// requests (browsers cannot send application/json cross-site without a CORS
+// preflight, which this server never allows), checks the role on the
+// {cluster} of the path and writes an audit log line for every attempt.
+func (a *api) write(need Role, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cluster := r.PathValue("cluster")
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+			writeError(recorder, http.StatusUnsupportedMediaType, "expected Content-Type: application/json")
+		} else if have := a.role(r, cluster); have < need {
+			writeError(recorder, http.StatusForbidden, fmt.Sprintf("this needs the %s role on cluster %q, you have %s", need, cluster, cmpOr(have.String(), "none")))
+		} else {
+			handler(recorder, r)
+		}
+		user, _ := a.auth.session(r)
+		a.logger.InfoContext(r.Context(), "audit", slog.String("user", user.Email), slog.String("method", r.Method),
+			slog.String("path", r.URL.Path), slog.Int("status", recorder.status))
+	}
 }
 
 func (a *api) me(w http.ResponseWriter, r *http.Request) {
@@ -62,14 +134,15 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) {
 }
 
 type item struct {
-	Name     string `json:"name"`
-	ReadOnly bool   `json:"readOnly"`
+	Name string `json:"name"`
+	// Role is what the user may do here: viewer, producer or admin.
+	Role string `json:"role"`
 }
 
-func (a *api) listClusters(w http.ResponseWriter, _ *http.Request) {
+func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
 	items := []item{}
 	for _, name := range a.clusters.Names() {
-		items = append(items, item{Name: name, ReadOnly: a.clusters.ReadOnly(name)})
+		items = append(items, item{Name: name, Role: a.role(r, name).String()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -89,7 +162,7 @@ type topicItem struct {
 func (a *api) listTopics(w http.ResponseWriter, r *http.Request) {
 	topics, err := a.clusters.Topics(r.Context(), r.PathValue("cluster"))
 	if err != nil {
-		a.kafkaError(w, r, err)
+		a.fail(w, r, err)
 		return
 	}
 	items := make([]topicItem, 0, len(topics))
@@ -104,8 +177,9 @@ func (a *api) listTopics(w http.ResponseWriter, r *http.Request) {
 }
 
 type headerItem struct {
-	Key   string        `json:"key"`
-	Value kafka.Payload `json:"value"`
+	Key    string        `json:"key"`
+	Value  kafka.Payload `json:"value"`
+	Masked bool          `json:"masked,omitempty"`
 }
 
 type messageItem struct {
@@ -172,11 +246,8 @@ func parseMessagesQuery(r *http.Request) (kafka.Query, error) {
 	}
 	if filter != nil {
 		query.Scan = scan
-		// The filter sees headers already redacted, the way the user sees them.
-		query.Match = func(record kafka.Record) bool {
-			record.Headers = kafka.RedactHeaders(record.Headers)
-			return filter.Match(record)
-		}
+		// The filter sees records already masked, the way the user sees them.
+		query.Match = filter.Match
 	}
 	return query, nil
 }
@@ -189,7 +260,7 @@ func (a *api) listMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := a.clusters.Read(r.Context(), r.PathValue("cluster"), query)
 	if err != nil {
-		a.kafkaError(w, r, err)
+		a.fail(w, r, err)
 		return
 	}
 	items := make([]messageItem, 0, len(result.Records))
@@ -202,12 +273,12 @@ func (a *api) listMessages(w http.ResponseWriter, r *http.Request) {
 			Value:     kafka.EncodePayload(record.Value),
 			Headers:   []headerItem{},
 		}
-		for _, header := range kafka.RedactHeaders(record.Headers) {
+		for _, header := range record.Headers {
 			value := kafka.Payload{}
 			if encoded := kafka.EncodePayload(header.Value); encoded != nil {
 				value = *encoded
 			}
-			message.Headers = append(message.Headers, headerItem{Key: header.Key, Value: value})
+			message.Headers = append(message.Headers, headerItem{Key: header.Key, Value: value, Masked: header.Masked})
 		}
 		items = append(items, message)
 	}
@@ -216,13 +287,11 @@ func (a *api) listMessages(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// maxProduceBody matches the default Kafka message.max.bytes (1 MiB) plus JSON overhead.
-const maxProduceBody = 2 << 20
-
 type produceRequest struct {
-	Key     *string `json:"key"`
-	Value   *string `json:"value"`
-	Headers []struct {
+	Partition *int32  `json:"partition"`
+	Key       *string `json:"key"`
+	Value     *string `json:"value"`
+	Headers   []struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
 	} `json:"headers"`
@@ -231,51 +300,65 @@ type produceRequest struct {
 // parseProduceRequest reads the JSON body of the produce endpoint. Key, value
 // and headers are UTF-8 text; a null key or value is sent as null (a null
 // value is a tombstone on compacted topics).
-func parseProduceRequest(w http.ResponseWriter, r *http.Request) (key, value []byte, headers []kafka.Header, err error) {
-	// Browsers cannot send application/json cross-site without a CORS
-	// preflight, which this server never allows: this blocks CSRF.
-	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
-		return nil, nil, nil, errors.New("expected Content-Type: application/json")
-	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxProduceBody))
-	decoder.DisallowUnknownFields()
+func parseProduceRequest(w http.ResponseWriter, r *http.Request) (kafka.Message, error) {
 	var body produceRequest
-	if err := decoder.Decode(&body); err != nil {
-		return nil, nil, nil, fmt.Errorf("invalid body: %w", err)
+	if err := decodeJSON(w, r, &body); err != nil {
+		return kafka.Message{}, err
+	}
+	message := kafka.Message{Partition: body.Partition}
+	if body.Partition != nil && *body.Partition < 0 {
+		return kafka.Message{}, errors.New("partition must not be negative")
 	}
 	if body.Key != nil {
-		key = []byte(*body.Key)
+		message.Key = []byte(*body.Key)
 	}
 	if body.Value != nil {
-		value = []byte(*body.Value)
+		message.Value = []byte(*body.Value)
 	}
 	for _, header := range body.Headers {
 		if header.Key == "" {
-			return nil, nil, nil, errors.New("header key is required")
+			return kafka.Message{}, errors.New("header key is required")
 		}
-		headers = append(headers, kafka.Header{Key: header.Key, Value: []byte(header.Value)})
+		message.Headers = append(message.Headers, kafka.Header{Key: header.Key, Value: []byte(header.Value)})
 	}
-	return key, value, headers, nil
+	return message, nil
+}
+
+func producedJSON(record kafka.Record) map[string]any {
+	return map[string]any{"partition": record.Partition, "offset": record.Offset, "timestamp": record.Timestamp.UTC().Format(timestampLayout)}
 }
 
 func (a *api) produceMessage(w http.ResponseWriter, r *http.Request) {
-	key, value, headers, err := parseProduceRequest(w, r)
+	message, err := parseProduceRequest(w, r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	cluster, topic := r.PathValue("cluster"), r.PathValue("topic")
-	record, err := a.clusters.Produce(r.Context(), cluster, topic, key, value, headers)
+	record, err := a.clusters.Produce(r.Context(), r.PathValue("cluster"), r.PathValue("topic"), message)
 	if err != nil {
-		a.kafkaError(w, r, err)
+		a.fail(w, r, err)
 		return
 	}
-	user, _ := a.auth.session(r)
-	a.logger.InfoContext(r.Context(), "message produced", slog.String("cluster", cluster), slog.String("topic", topic),
-		slog.Int("partition", int(record.Partition)), slog.Int64("offset", record.Offset), slog.String("user", user.Email))
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"partition": record.Partition, "offset": record.Offset, "timestamp": record.Timestamp.UTC().Format(timestampLayout),
-	})
+	writeJSON(w, http.StatusCreated, producedJSON(record))
+}
+
+// copyMessage produces an existing record to another topic, byte for byte.
+func (a *api) copyMessage(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Topic string `json:"topic"`
+	}
+	partition, partitionErr := strconv.ParseInt(r.PathValue("partition"), 10, 32)
+	offset, offsetErr := strconv.ParseInt(r.PathValue("offset"), 10, 64)
+	if err := decodeJSON(w, r, &body); err != nil || body.Topic == "" || partitionErr != nil || offsetErr != nil {
+		writeError(w, http.StatusBadRequest, "expected a numeric partition and offset and a body {\"topic\": \"target\"}")
+		return
+	}
+	record, err := a.clusters.Copy(r.Context(), r.PathValue("cluster"), r.PathValue("topic"), int32(partition), offset, body.Topic)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, producedJSON(record))
 }
 
 func (a *api) checkQuery(w http.ResponseWriter, r *http.Request) {
