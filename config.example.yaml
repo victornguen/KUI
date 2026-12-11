@@ -6,6 +6,11 @@ listen: ":8080"
 clusters:
   - name: local
     brokers: [localhost:29092]
+    schemaRegistry: # optional: decodes Avro, Protobuf and JSON Schema; schema browser
+      url: http://localhost:28081
+    connect: # optional: Kafka Connect clusters
+      - name: main
+        url: http://localhost:28083
 
   - name: production
     brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
@@ -39,7 +44,7 @@ auth:
     insecureSkipEmailVerified: false
 
 # Roles: viewer (browse), producer (+ produce), admin (+ topics, offsets,
-# schemas, connectors, ACLs, users). Every change is written to the log as
+# schemas, connectors, ACLs, SCRAM users). Every change is written to the log as
 # {"msg":"audit","user":...,"method":...,"path":...,"status":...}.
 access:
   defaultRole: producer # users matching no rule, and everyone without SSO

@@ -26,6 +26,13 @@ clusters:
     #   mechanism: SCRAM-SHA-512             # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512
     #   username: kui
     #   password: ${KAFKA_PASSWORD}
+    # schemaRegistry:                        # decodes Avro, Protobuf, JSON Schema
+    #   url: http://schema-registry:8081
+    #   username: kui                        # optional basic auth; tls: as above
+    #   password: ${SCHEMA_REGISTRY_PASSWORD}
+    # connect:                               # Kafka Connect clusters
+    #   - name: main
+    #     url: http://connect:8083
 
 # OpenID Connect single sign-on (Keycloak, Okta, Auth0, Google, Entra ID, Dex, ...).
 # Without it anyone who reaches the service can read every topic.

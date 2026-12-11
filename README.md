@@ -1,14 +1,18 @@
 # KUI
 
-A fast web UI for Kafka: browse, search and produce messages, watch consumer lag, manage topics and offsets. One small container (Go backend plus a React UI), optional single sign-on through any OpenID Connect provider, roles with an audit log, and a Helm chart.
+A fast web UI for Kafka: browse, search, tail and produce messages, watch consumer lag, manage topics, offsets, schemas, connectors, ACLs and users. One small container (Go backend plus a React UI), optional single sign-on through any OpenID Connect provider, roles with an audit log, and a Helm chart.
 
 - **Topics** across any number of clusters, with partitions and approximate message counts.
 - **Messages** read from the end, the beginning, an offset or a point in time, without a consumer group and without committing offsets.
+- **Live tail:** new messages stream in as they arrive, filtered by the same search.
 - **Search** with a query language: `header.source=billing value.data.amount>100 -key:*`. It supports JSON paths, regular expressions, time ranges and AND/OR/NOT. Search from the end walks newest to oldest and stops once it has enough matches.
 - **Produce** messages in a VS Code-like editor (JSON, XML, text) to any partition, edit and resend a message, copy one to another topic byte for byte, or export results as JSON.
 - **Consumer groups:** members, lag per partition, offset reset (earliest, latest, a time, an offset, or shift by N) and delete.
 - **Topics:** create with settings, edit settings, add partitions, purge messages, delete; partitions with leaders, replicas and in-sync replicas, sizes, and the groups consuming each topic.
 - **Brokers:** controller, racks, disk use, partition leadership and every broker setting; under-replicated and offline partitions at a glance.
+- **Schema Registry:** Avro, Protobuf and JSON Schema messages are decoded to JSON for viewing, searching and masking; browse subjects and versions, set compatibility, register and delete schemas.
+- **Kafka Connect:** connectors across Connect clusters with state and failed tasks, error traces, settings (secrets masked), create, pause, resume, restart and delete.
+- **Security:** ACLs (list, create, delete) and SCRAM users (create, change password, delete).
 - **Roles and audit:** viewer, producer and admin per cluster from SSO groups or emails; every change is logged with the user.
 - **Viewers** for JSON (as a tree, including JSON nested inside strings), XML, JWT and binary data (as a hex dump).
 - **Masking:** headers and JSON fields you choose are hidden everywhere: list, search, export. A JWT keeps its claims but loses its signature.
@@ -18,7 +22,8 @@ A fast web UI for Kafka: browse, search and produce messages, watch consumer lag
 ## Quick start
 
 ```sh
-docker compose up --build        # Kafka + KUI, open http://localhost:8080
+docker compose up --build        # Kafka, Schema Registry, Connect and KUI: http://localhost:8080
+./compose/seed.sh                # optional demo data
 ```
 
 Or point the image at an existing cluster:
@@ -74,6 +79,8 @@ KUI reads a YAML file, passed as `-config path` or `KUI_CONFIG=path`. See [`conf
 | `KUI_CLUSTER_NAME` | Name of that cluster (default `default`) |
 | `KUI_LISTEN` | Listen address (default `:8080`) |
 | `KUI_STATIC_DIR` | Built UI directory (`/ui` in the image) |
+| `KUI_SCHEMA_REGISTRY_URL` | Schema Registry of that cluster |
+| `KUI_CONNECT_URL` | Kafka Connect of that cluster |
 | `KUI_DEFAULT_ROLE` | `viewer`, `producer` (default) or `admin`: see Roles |
 
 ## Single sign-on
@@ -98,7 +105,7 @@ Without SSO, anyone who can reach KUI can read every topic and gets `access.defa
 | --- | --- |
 | `viewer` | browse topics, messages, groups and brokers |
 | `producer` | also produce, resend and copy messages |
-| `admin` | also create, change, purge and delete topics; reset offsets and delete groups |
+| `admin` | also create, change, purge and delete topics; reset offsets and delete groups; manage schemas, connectors, ACLs and SCRAM users |
 
 `access.defaultRole` (default `producer`) applies to everyone without SSO and to users matching no rule, so admin actions stay off until you opt in. Rules give a role to SSO users by email, email domain or group, on clusters matching glob patterns; a user gets the highest matching role. Roles are resolved at login, so a changed rule applies at the next login. `readOnly: true` on a cluster makes everyone a viewer there, and internal topics (`__…`) can never be changed.
 
@@ -121,6 +128,28 @@ masking:
 ```
 
 Masking happens on the server before anything leaves it, and search sees masked data too, so it cannot be used to probe a hidden value. JSON inside string fields is masked as well. Without a `masking` block, `token` and `authorization` headers are masked. "Copy to topic" copies the original bytes on the server, so it works with masked messages without revealing them.
+
+## Schema Registry and Kafka Connect
+
+```yaml
+clusters:
+  - name: production
+    brokers: [kafka-1:9093]
+    schemaRegistry:
+      url: https://schema-registry:8081   # several: comma-separated
+      username: kui                       # optional basic auth
+      password: ${SCHEMA_REGISTRY_PASSWORD}
+      tls: { caFile: /etc/kui/certs/ca.crt }
+    connect:
+      - name: main
+        url: https://connect:8083
+        username: kui
+        password: ${CONNECT_PASSWORD}
+```
+
+Messages in the Confluent wire format (a zero byte and a 4-byte schema ID) are decoded with the schema they name; anything else is shown as it is. The decoded JSON is what search and masking see. Producing does not encode with a schema, and "edit and resend" is off for decoded messages; "copy to topic" sends the original bytes.
+
+Connector settings whose names look secret (`password`, `secret`, `token`, `key`, `jaas`, `auth`, …) and passwords inside URLs are shown as `******`, also in error traces. Saving settings that still contain `******` keeps the stored secret, unless a URL, host or other endpoint setting changed: then the secret must be typed again, so it cannot be sent to another server. Deleting schemas is a soft delete.
 
 ## Search syntax
 
