@@ -41,8 +41,13 @@ access:
   {{- .Values.access | toYaml | nindent 2 }}
 masking:
   {{- .Values.masking | toYaml | nindent 2 }}
-{{- if and .Values.sso.enabled .Values.ldap.enabled }}
-{{- fail "enable sso or ldap, not both" }}
+{{- if gt (len (compact (list .Values.sso.enabled .Values.ldap.enabled .Values.proxyAuth.enabled))) 1 }}
+{{- fail "enable one of sso, ldap and proxyAuth" }}
+{{- end }}
+{{- if .Values.proxyAuth.enabled }}
+auth:
+  proxy:
+    {{- omit .Values.proxyAuth "enabled" | toYaml | nindent 4 }}
 {{- end }}
 {{- if .Values.ldap.enabled }}
 auth:

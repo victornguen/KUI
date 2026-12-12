@@ -42,7 +42,9 @@ func ldapAuth(t *testing.T, change func(*LDAPConfig)) *auth {
 		BindPassword: "password",
 		UserBaseDN:   people,
 		UserFilter:   "(cn={username})",
-		GroupBaseDN:  groups,
+		// testdirectory users have a name attribute, no uid.
+		UsernameAttribute: "name",
+		GroupBaseDN:       groups,
 	}
 	config.TLS.CAFile = ca
 	if change != nil {
@@ -90,7 +92,8 @@ func TestLDAPLogin(t *testing.T) {
 	assert.Equal(t, "/clusters/prod", recorder.Header().Get("Location"))
 	assert.True(t, recorder.Result().Cookies()[0].Secure, "LDAP cookies are Secure unless insecureCookies")
 	alice := sessionOf(t, a, recorder)
-	assert.Equal(t, "alice", alice.Email, "the username is the identity")
+	assert.Equal(t, "alice", alice.Email, "the directory's username is the identity")
+	assert.Equal(t, "alice", alice.Name)
 	assert.Equal(t, map[string]string{"prod": "admin", "dev": "admin"}, alice.Roles, "group rule")
 
 	bob := sessionOf(t, a, postLogin(a, url.Values{"username": {"bob"}, "password": {"password"}, "rd": {"//evil.example"}}, nil))
@@ -136,19 +139,45 @@ func TestLDAPLoginRefusesCrossSite(t *testing.T) {
 
 func TestLDAPThrottle(t *testing.T) {
 	a := ldapAuth(t, nil)
-	wrong := url.Values{"username": {"Bob"}, "password": {"nope"}}
+	wrong := url.Values{"username": {"bob"}, "password": {"nope"}}
 	for range 5 {
 		assert.Equal(t, http.StatusUnauthorized, postLogin(a, wrong, nil).Code)
 	}
-	assert.Equal(t, http.StatusTooManyRequests, postLogin(a, url.Values{"username": {"bob"}, "password": {"password"}}, nil).Code,
+	assert.Equal(t, http.StatusTooManyRequests, postLogin(a, url.Values{"username": {"Bob"}, "password": {"password"}}, nil).Code,
 		"the name is throttled whatever its case, even with the right password")
 	assert.Equal(t, http.StatusSeeOther, postLogin(a, url.Values{"username": {"alice"}, "password": {"password"}}, nil).Code,
 		"other names still log in")
+
+	assert.Equal(t, http.StatusTooManyRequests, postLogin(a, url.Values{"username": {"bo"}, "password": {"password"}}, nil).Code,
+		"another name that finds the same entry is throttled through its DN (testdirectory matches substrings)")
 
 	now := time.Now()
 	a.ldap.byUser.now = func() time.Time { return now.Add(time.Minute) }
 	assert.Equal(t, http.StatusSeeOther, postLogin(a, url.Values{"username": {"bob"}, "password": {"password"}}, nil).Code,
 		"a token comes back after a minute")
+}
+
+func TestLDAPIdentityFallsBackToDN(t *testing.T) {
+	a := ldapAuth(t, func(config *LDAPConfig) { config.UsernameAttribute = "uid" })
+	bob := sessionOf(t, a, postLogin(a, url.Values{"username": {"bob"}, "password": {"password"}}, nil))
+	assert.Equal(t, "cn=bob,"+people, bob.Email)
+}
+
+func TestThrottleCountsParallelAttempts(t *testing.T) {
+	limit := newThrottle(5, time.Hour)
+	taken := make(chan bool, 20)
+	for range 20 {
+		go func() { taken <- limit.take("bob") }()
+	}
+	allowed := 0
+	for range 20 {
+		if <-taken {
+			allowed++
+		}
+	}
+	assert.Equal(t, 5, allowed)
+	limit.refund("bob")
+	assert.True(t, limit.take("bob"), "a refund gives a token back")
 }
 
 func TestLDAPUnreachable(t *testing.T) {

@@ -34,8 +34,11 @@ type LDAPConfig struct {
 	UserBaseDN   string `yaml:"userBaseDN"`
 	// UserFilter finds the user: {username} is replaced, escaped. Default (uid={username});
 	// Active Directory: (sAMAccountName={username}).
-	UserFilter  string `yaml:"userFilter"`
-	GroupBaseDN string `yaml:"groupBaseDN"`
+	UserFilter string `yaml:"userFilter"`
+	// UsernameAttribute names the user in sessions and the audit log, as the
+	// directory stores it: uid by default, sAMAccountName for AD. The DN when missing.
+	UsernameAttribute string `yaml:"usernameAttribute"`
+	GroupBaseDN       string `yaml:"groupBaseDN"`
 	// GroupFilter finds the user's groups: {dn} and {username} are replaced, escaped.
 	// Default (member={dn}); posixGroup: (memberUid={username}).
 	GroupFilter        string `yaml:"groupFilter"`
@@ -60,6 +63,9 @@ const (
 // an ambiguous name, so the form does not tell which names exist.
 var errInvalidLogin = errors.New("invalid username or password")
 
+// errThrottled: the account found in the directory had too many failed logins.
+var errThrottled = errors.New("too many failed logins")
+
 type ldapLogin struct {
 	config   LDAPConfig
 	tls      *tls.Config
@@ -70,8 +76,8 @@ type ldapLogin struct {
 }
 
 type ldapUser struct {
-	name, email string
-	groups      []string
+	username, name, email string
+	groups                []string
 }
 
 func newLDAP(config LDAPConfig) (*ldapLogin, error) {
@@ -91,6 +97,7 @@ func newLDAP(config LDAPConfig) (*ldapLogin, error) {
 	config.GroupFilter = cmpOr(config.GroupFilter, "(member={dn})")
 	config.GroupNameAttribute = cmpOr(config.GroupNameAttribute, "cn")
 	config.EmailAttribute = cmpOr(config.EmailAttribute, "mail")
+	config.UsernameAttribute = cmpOr(config.UsernameAttribute, "uid")
 	if !strings.Contains(config.UserFilter, "{username}") {
 		return nil, errors.New("ldap.userFilter must contain {username}")
 	}
@@ -104,8 +111,9 @@ func newLDAP(config LDAPConfig) (*ldapLogin, error) {
 }
 
 // authenticate finds the user as the service account, reads the groups, then
-// binds as the user's DN: the DN always comes from the directory, never from input.
-func (l *ldapLogin) authenticate(username, password string) (ldapUser, error) {
+// binds as the user's DN: the DN always comes from the directory, never from
+// input. admit is asked before the bind with the DN, the account's one name.
+func (l *ldapLogin) authenticate(username, password string, admit func(dn string) bool) (ldapUser, error) {
 	// An empty password is an unauthenticated bind, which many servers accept.
 	if username == "" || password == "" || len(username) > maxUsernameSize || len(password) > maxPasswordSize {
 		return ldapUser{}, errInvalidLogin
@@ -134,7 +142,7 @@ func (l *ldapLogin) authenticate(username, password string) (ldapUser, error) {
 	found, err := conn.Search(ldap.NewSearchRequest(
 		l.config.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, int(ldapTimeout.Seconds()), false,
 		strings.ReplaceAll(l.config.UserFilter, "{username}", ldap.EscapeFilter(username)),
-		append([]string{l.config.EmailAttribute}, nameAttributes...), nil,
+		append([]string{l.config.EmailAttribute, l.config.UsernameAttribute}, nameAttributes...), nil,
 	))
 	// No Such Object: some servers answer it for a search that finds nothing.
 	if ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) || ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) ||
@@ -145,7 +153,14 @@ func (l *ldapLogin) authenticate(username, password string) (ldapUser, error) {
 		return ldapUser{}, fmt.Errorf("search the user: %w", err)
 	}
 	entry := found.Entries[0]
-	user := ldapUser{name: username, email: entry.GetAttributeValue(l.config.EmailAttribute)}
+	if !admit(entry.DN) {
+		return ldapUser{}, errThrottled
+	}
+	user := ldapUser{
+		username: cmpOr(entry.GetAttributeValue(l.config.UsernameAttribute), entry.DN),
+		email:    entry.GetAttributeValue(l.config.EmailAttribute),
+	}
+	user.name = user.username
 	for _, attribute := range nameAttributes {
 		if value := entry.GetAttributeValue(attribute); value != "" {
 			user.name = value
@@ -232,32 +247,41 @@ func (a *auth) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.TrimSpace(r.PostForm.Get("username"))
 	form := loginForm{Username: username, Redirect: safeRedirect(r.PostForm.Get("rd"))}
+	// Every attempt takes its tokens first, so parallel guesses are counted too;
+	// only failed logins keep them. The DN key catches every spelling of a name.
 	address, _, _ := net.SplitHostPort(r.RemoteAddr)
-	userKey := strings.ToLower(username)
-	if !a.ldap.byUser.allowed(userKey) || !a.ldap.byAddress.allowed(address) {
+	var spent charges
+	throttled := !spent.take(a.ldap.byAddress, address) || !spent.take(a.ldap.byUser, "name:"+strings.ToLower(username))
+	var user ldapUser
+	var err error
+	if !throttled {
+		user, err = a.ldap.authenticate(username, r.PostForm.Get("password"), func(dn string) bool {
+			return spent.take(a.ldap.byUser, "dn:"+strings.ToLower(dn))
+		})
+		if err == nil && len(a.ldap.config.AllowedGroups) > 0 && !(identity{groups: user.groups}).matches(nil, nil, a.ldap.config.AllowedGroups) {
+			err = errInvalidLogin
+		}
+	}
+	switch {
+	case throttled || errors.Is(err, errThrottled):
+		spent.refund()
 		form.Error = "Too many failed attempts. Wait a minute and try again."
 		a.renderLogin(w, http.StatusTooManyRequests, form)
 		return
-	}
-	user, err := a.ldap.authenticate(username, r.PostForm.Get("password"))
-	if err == nil && len(a.ldap.config.AllowedGroups) > 0 && !(identity{groups: user.groups}).matches(nil, nil, a.ldap.config.AllowedGroups) {
-		err = errInvalidLogin
-	}
-	switch {
 	case errors.Is(err, errInvalidLogin):
-		a.ldap.byUser.fail(userKey)
-		a.ldap.byAddress.fail(address)
 		form.Error = "Invalid username or password."
 		a.renderLogin(w, http.StatusUnauthorized, form)
 		return
 	case err != nil:
+		spent.refund()
 		a.logger.Error("ldap login", slog.String("error", err.Error()))
 		form.Error = "The directory is not reachable. Try again later."
 		a.renderLogin(w, http.StatusBadGateway, form)
 		return
 	}
-	// The username is the stable identity in sessions and the audit log.
-	result := session{Email: username, Name: user.name}
+	spent.refund()
+	// The directory's username, not the typed one, is the identity in sessions and the audit log.
+	result := session{Email: user.username, Name: user.name}
 	result.Roles = a.access.resolve(a.ldap.identity(user))
 	result.Expires = a.now().Add(a.ttl).Unix()
 	a.setCookie(w, sessionCookie, a.encode(result), a.ttl)
@@ -308,13 +332,8 @@ func (t *throttle) current(key string) bucket {
 	return value
 }
 
-func (t *throttle) allowed(key string) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.current(key).tokens >= 1
-}
-
-func (t *throttle) fail(key string) {
+// take spends a token when there is one, in one locked step.
+func (t *throttle) take(key string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if len(t.buckets) >= 10_000 {
@@ -325,6 +344,41 @@ func (t *throttle) fail(key string) {
 		}
 	}
 	value := t.current(key)
-	value.tokens = max(0, value.tokens-1)
+	if value.tokens < 1 {
+		return false
+	}
+	value.tokens--
 	t.buckets[key] = value
+	return true
+}
+
+func (t *throttle) refund(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	value := t.current(key)
+	value.tokens = min(t.capacity, value.tokens+1)
+	t.buckets[key] = value
+}
+
+// charges are the tokens one login attempt took.
+type charges []struct {
+	throttle *throttle
+	key      string
+}
+
+func (c *charges) take(t *throttle, key string) bool {
+	if !t.take(key) {
+		return false
+	}
+	*c = append(*c, struct {
+		throttle *throttle
+		key      string
+	}{t, key})
+	return true
+}
+
+func (c charges) refund() {
+	for _, charge := range c {
+		charge.throttle.refund(charge.key)
+	}
 }

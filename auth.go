@@ -20,11 +20,12 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// AuthConfig enables a login: OIDC single sign-on or an LDAP login form.
-// Without either the UI is open.
+// AuthConfig enables a login: OIDC single sign-on, an LDAP login form, or
+// headers from a trusted reverse proxy. Without one the UI is open.
 type AuthConfig struct {
-	OIDC OIDCConfig `yaml:"oidc"`
-	LDAP LDAPConfig `yaml:"ldap"`
+	OIDC  OIDCConfig  `yaml:"oidc"`
+	LDAP  LDAPConfig  `yaml:"ldap"`
+	Proxy ProxyConfig `yaml:"proxy"`
 	// SessionSecret signs cookies; at least 32 characters, same on every replica.
 	SessionSecret string        `yaml:"sessionSecret"`
 	SessionTTL    time.Duration `yaml:"sessionTTL"`
@@ -59,6 +60,7 @@ const (
 type auth struct {
 	config OIDCConfig
 	ldap   *ldapLogin
+	proxy  *proxyAuth
 	// callbackPath is the OIDC redirect path, public like /auth/.
 	callbackPath string
 	logger       *slog.Logger
@@ -91,12 +93,16 @@ type loginState struct {
 
 func newAuth(ctx context.Context, config AuthConfig) (*auth, error) {
 	result := &auth{config: config.OIDC, secret: []byte(config.SessionSecret), ttl: config.SessionTTL, now: time.Now, logger: slog.Default()}
-	useOIDC, useLDAP := config.OIDC.IssuerURL != "", config.LDAP.URL != ""
+	useOIDC, useLDAP, useProxy := config.OIDC.IssuerURL != "", config.LDAP.URL != "", config.Proxy.UserHeader != ""
 	switch {
-	case !useOIDC && !useLDAP:
+	case !useOIDC && !useLDAP && !useProxy:
 		return result, nil
-	case useOIDC && useLDAP:
-		return nil, errors.New("set auth.oidc or auth.ldap, not both")
+	case (useOIDC && useLDAP) || (useOIDC && useProxy) || (useLDAP && useProxy):
+		return nil, errors.New("set one of auth.oidc, auth.ldap and auth.proxy")
+	case useProxy:
+		var err error
+		result.proxy, err = newProxy(config.Proxy)
+		return result, err
 	case len(config.SessionSecret) < 32:
 		return nil, errors.New("sessionSecret must be at least 32 characters")
 	}
@@ -150,7 +156,7 @@ func newAuth(ctx context.Context, config AuthConfig) (*auth, error) {
 	return result, nil
 }
 
-func (a *auth) enabled() bool { return a.verifier != nil || a.ldap != nil }
+func (a *auth) enabled() bool { return a.verifier != nil || a.ldap != nil || a.proxy != nil }
 
 func (a *auth) register(mux *http.ServeMux) {
 	switch {
@@ -160,6 +166,7 @@ func (a *auth) register(mux *http.ServeMux) {
 	case a.verifier != nil:
 		mux.HandleFunc("GET /auth/login", a.login)
 		mux.HandleFunc("GET "+a.callbackPath, a.callback)
+	case a.proxy != nil:
 	default:
 		return
 	}
@@ -183,6 +190,10 @@ func (a *auth) middleware(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "login required")
 			return
 		}
+		if a.proxy != nil {
+			http.Error(w, "Sign in through the login proxy: this request did not come from a trusted proxy with a user.", http.StatusUnauthorized)
+			return
+		}
 		http.Redirect(w, r, "/auth/login?rd="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 	})
 }
@@ -197,6 +208,14 @@ func setSecurityHeaders(w http.ResponseWriter) {
 }
 
 func (a *auth) session(r *http.Request) (session, bool) {
+	if a.proxy != nil {
+		id, user, ok := a.proxy.identity(r)
+		if !ok {
+			return session{}, false
+		}
+		name := cmpOr(strings.TrimSpace(r.Header.Get(cmpOr(a.proxy.config.NameHeader, a.proxy.config.UserHeader))), user)
+		return session{Email: user, Name: name, Roles: a.access.resolve(id)}, true
+	}
 	var result session
 	cookie, err := r.Cookie(sessionCookie)
 	if err != nil || !a.decode(cookie.Value, &result) || a.now().Unix() >= result.Expires {
@@ -308,8 +327,15 @@ func (a *auth) role(r *http.Request, cluster string) Role {
 
 func (a *auth) logout(w http.ResponseWriter, r *http.Request) {
 	a.setCookie(w, sessionCookie, "", -time.Second)
-	if a.ldap != nil {
+	switch {
+	case a.ldap != nil:
 		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		return
+	case a.proxy != nil && a.proxy.config.LogoutURL != "":
+		http.Redirect(w, r, a.proxy.config.LogoutURL, http.StatusFound) // from the config, may be another host
+		return
+	case a.proxy != nil:
+		_, _ = w.Write([]byte("Sign out at your login proxy."))
 		return
 	}
 	if a.logoutURL == "" {

@@ -1,0 +1,64 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestProxyAuth(t *testing.T) {
+	a, err := newAuth(t.Context(), AuthConfig{Proxy: ProxyConfig{
+		UserHeader: "X-Forwarded-Email", GroupsHeader: "X-Forwarded-Groups", NameHeader: "X-Forwarded-Preferred-Username",
+		TrustedProxies: []string{"10.0.0.0/8", "::1"}, LogoutURL: "https://auth.example.com/logout",
+	}})
+	require.NoError(t, err)
+	a.access, err = newAccess(AccessConfig{DefaultRole: "viewer", Rules: []AccessRule{
+		{Role: "admin", Groups: []string{"kafka-admins"}},
+		{Role: "producer", EmailDomains: []string{"example.com"}},
+	}}, []string{"prod"}, true)
+	require.NoError(t, err)
+	mux := http.NewServeMux()
+	a.register(mux)
+	mux.HandleFunc("GET /api/v1/me", func(w http.ResponseWriter, r *http.Request) {
+		user, _ := a.session(r)
+		_, _ = w.Write([]byte(user.Email + "|" + user.Name + "|" + user.Roles["prod"]))
+	})
+	handler := a.middleware(mux)
+	request := func(from string, headers map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		r.RemoteAddr = from
+		for name, value := range headers {
+			r.Header.Set(name, value)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, r)
+		return recorder
+	}
+
+	got := request("10.1.2.3:5555", map[string]string{"X-Forwarded-Email": "alice@example.com", "X-Forwarded-Groups": "devs, kafka-admins", "X-Forwarded-Preferred-Username": "alice"})
+	assert.Equal(t, "alice@example.com|alice|admin", got.Body.String())
+	got = request("[::1]:5555", map[string]string{"X-Forwarded-Email": "bob@example.com"})
+	assert.Equal(t, "bob@example.com|bob@example.com|producer", got.Body.String(), "email rule; name falls back to the user")
+	got = request("10.1.2.3:5555", map[string]string{"X-Forwarded-Email": "svc"})
+	assert.Equal(t, "svc|svc|viewer", got.Body.String())
+
+	assert.Equal(t, http.StatusUnauthorized, request("192.168.1.9:5555", map[string]string{"X-Forwarded-Email": "alice@example.com"}).Code,
+		"headers from an untrusted address are ignored")
+	assert.Equal(t, http.StatusUnauthorized, request("10.1.2.3:5555", nil).Code, "no user header")
+
+	r := httptest.NewRequest(http.MethodGet, "/auth/logout", nil)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, r)
+	assert.Equal(t, "https://auth.example.com/logout", recorder.Header().Get("Location"))
+
+	for name, config := range map[string]ProxyConfig{
+		"no proxies": {UserHeader: "X-User"},
+		"bad cidr":   {UserHeader: "X-User", TrustedProxies: []string{"proxy.local"}},
+	} {
+		_, err := newAuth(t.Context(), AuthConfig{Proxy: config})
+		assert.Error(t, err, name)
+	}
+}

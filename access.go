@@ -71,7 +71,7 @@ func newAccess(config AccessConfig, clusters []string, sso bool) (*access, error
 		result.defaultRole = role
 	}
 	if len(config.Rules) > 0 && !sso {
-		return nil, errors.New("access.rules need a login: set auth.oidc or auth.ldap")
+		return nil, errors.New("access.rules need a login: set auth.oidc, auth.ldap or auth.proxy")
 	}
 	for index, rule := range config.Rules {
 		role, err := parseRole(rule.Role)

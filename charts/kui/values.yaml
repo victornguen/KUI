@@ -69,6 +69,7 @@ ldap:
   bindPassword: ""         # ignored when existingSecret is set
   userBaseDN: ""           # e.g. ou=people,dc=example,dc=org
   userFilter: "(uid={username})"   # Active Directory: (sAMAccountName={username})
+  usernameAttribute: uid   # the name in sessions and the audit log; AD: sAMAccountName
   groupBaseDN: ""          # e.g. ou=groups,dc=example,dc=org; no groups when empty
   groupFilter: "(member={dn})"     # posixGroup: (memberUid={username})
   groupNameAttribute: cn
@@ -82,13 +83,24 @@ ldap:
   # Secret with keys `bind-password` and `session-secret` (32+ chars); see sso.existingSecret.
   existingSecret: ""
 
+# Login by a reverse proxy in front of KUI (oauth2-proxy, Authelia, Pomerium, ...)
+# that passes the user in headers, instead of sso or ldap. Headers count only on
+# connections from trustedProxies.
+proxyAuth:
+  enabled: false
+  userHeader: X-Forwarded-Email     # Authelia: Remote-User
+  groupsHeader: X-Forwarded-Groups  # comma-separated; Authelia: Remote-Groups
+  nameHeader: ""
+  trustedProxies: []                # e.g. [127.0.0.1/32] for a sidecar, or the proxy's pod CIDR
+  logoutURL: ""                     # e.g. /oauth2/sign_out
+
 # Who may change what. Roles: viewer (browse), producer (+ produce messages),
 # admin (+ topics, offsets, schemas, connectors, ACLs and users).
 access:
   # Role of users matching no rule, and of everyone without a login. Deleting topics
   # and other admin actions are therefore off unless you opt in.
   defaultRole: producer
-  # Rules need sso or ldap. A user gets the highest role of the rules they match.
+  # Rules need sso, ldap or proxyAuth. A user gets the highest role of the rules they match.
   rules: []
   # - role: admin
   #   clusters: ["dev-*"]                # glob; all clusters when empty
