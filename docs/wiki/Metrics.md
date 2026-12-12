@@ -1,6 +1,6 @@
 # Metrics
 
-> New after v0.3.2: in the next release, or build from the `features` branch.
+> New in v0.4.0.
 
 KUI samples the cluster itself, with no JMX and no agent on the brokers: every `metrics.interval` (30 s by default) it reads end offsets and committed group offsets, and keeps the last `metrics.history` samples (120: one hour) in memory. From them it draws:
 

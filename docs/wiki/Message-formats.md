@@ -1,6 +1,6 @@
 # Message formats
 
-> New after v0.3.2: in the next release, or build from the `features` branch.
+> New in v0.4.0.
 
 Messages in the Confluent wire format are decoded with the [[Schema Registry]]. For everything else, set the key and value formats per topic with `serdes`. Messages in these formats are decoded for browsing, search, masking and export, and encoded when producing or resending.
 

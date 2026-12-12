@@ -1,6 +1,6 @@
 # LDAP and proxy login
 
-> New after v0.3.2: in the next release, or build from the `features` branch.
+> New in v0.4.0.
 
 Besides [[Single sign-on]] with OpenID Connect, KUI can check a username and password against a directory, or trust a login proxy in front of it. Exactly one login mode may be set. Roles come from the same [[access rules|Roles, audit and masking]] in every mode.
 

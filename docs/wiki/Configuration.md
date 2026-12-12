@@ -48,7 +48,7 @@ Unknown keys are errors, so a misspelt setting such as `readonly` stops KUI at s
 
 ## AWS MSK IAM and OAuth
 
-> New after v0.3.2.
+> New in v0.4.0.
 
 ```yaml
     tls: {enabled: true}

@@ -23,6 +23,4 @@ A fast web UI for Apache Kafka in one small container: browse, search, tail and 
 | [[Single sign-on]] | OIDC setup for Keycloak, Okta, Entra ID, Google and others |
 | [[LDAP and proxy login]] | A directory login form, or a trusted login proxy |
 
-Pages marked "new after v0.3.2" describe features of the next release; until it is out, build from the `features` branch.
-
 Source, issues and releases: [github.com/victornguen/KUI](https://github.com/victornguen/KUI). Image: `docker.io/notnu11/kui`. Chart: `oci://ghcr.io/victornguen/charts/kui`.

@@ -20,7 +20,7 @@ docker run --rm -p 8080:8080 \
   docker.io/notnu11/kui:latest
 ```
 
-Add `-e KUI_SCHEMA_REGISTRY_URL=…`, `-e KUI_CONNECT_URL=…` and (after v0.3.2) `-e KUI_KSQLDB_URL=…` for those features. For TLS, SASL, several clusters, a login or roles, mount a config file: see [[Configuration]].
+Add `-e KUI_SCHEMA_REGISTRY_URL=…`, `-e KUI_CONNECT_URL=…` and `-e KUI_KSQLDB_URL=…` for those features. For TLS, SASL, several clusters, a login or roles, mount a config file: see [[Configuration]].
 
 ## Kubernetes
 

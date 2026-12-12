@@ -1,6 +1,6 @@
 # ksqlDB
 
-> New after v0.3.2: in the next release, or build from the `features` branch.
+> New in v0.4.0.
 
 With `ksqldb` set on a cluster, the **ksqlDB** page lists streams, tables and persistent queries, each stream with its topic and formats.
 
