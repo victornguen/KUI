@@ -26,7 +26,11 @@ func TestProxyAuth(t *testing.T) {
 		user, _ := a.session(r)
 		_, _ = w.Write([]byte(user.Email + "|" + user.Name + "|" + user.Roles["prod"]))
 	})
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	handler := a.middleware(mux)
+	probe := httptest.NewRecorder()
+	handler.ServeHTTP(probe, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	assert.Equal(t, http.StatusOK, probe.Code, "kubelet probes come without the proxy")
 	request := func(from string, headers map[string]string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 		r.RemoteAddr = from

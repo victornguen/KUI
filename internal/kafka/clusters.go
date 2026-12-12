@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path"
 	"regexp"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"github.com/twmb/franz-go/pkg/sasl/oauth"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/victornguen/KUI/internal/connect"
@@ -84,6 +86,9 @@ type OAuthConfig struct {
 	ClientID     string   `yaml:"clientID"`
 	ClientSecret string   `yaml:"clientSecret"`
 	Scopes       []string `yaml:"scopes"`
+	// Extensions are sent with the token, such as logicalCluster and
+	// identityPoolId on Confluent Cloud.
+	Extensions map[string]string `yaml:"extensions"`
 }
 
 type cluster struct {
@@ -209,17 +214,20 @@ func saslMechanism(auth SASLConfig) (sasl.Mechanism, error) {
 		if auth.OAuth == nil || auth.OAuth.TokenURL == "" || auth.OAuth.ClientID == "" {
 			return nil, errors.New("OAUTHBEARER needs sasl.oauth.tokenURL and clientID")
 		}
-		// The token source caches the token and gets a new one shortly before it expires.
+		// The token source caches the token and gets a new one shortly before it
+		// expires. It ignores the caller's context, so the client has a timeout:
+		// a hung identity provider would block every broker connection.
+		tokenContext := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: 10 * time.Second})
 		tokens := (&clientcredentials.Config{
 			ClientID: auth.OAuth.ClientID, ClientSecret: auth.OAuth.ClientSecret,
 			TokenURL: auth.OAuth.TokenURL, Scopes: auth.OAuth.Scopes,
-		}).TokenSource(context.Background())
+		}).TokenSource(tokenContext)
 		return oauth.Oauth(func(context.Context) (oauth.Auth, error) {
 			token, err := tokens.Token()
 			if err != nil {
 				return oauth.Auth{}, fmt.Errorf("OAuth token: %w", err)
 			}
-			return oauth.Auth{Token: token.AccessToken}, nil
+			return oauth.Auth{Token: token.AccessToken, Extensions: auth.OAuth.Extensions}, nil
 		}), nil
 	default:
 		return nil, fmt.Errorf("unsupported SASL mechanism %q", auth.Mechanism)

@@ -222,14 +222,9 @@ func TestLDAPConfig(t *testing.T) {
 	assert.Equal(t, "/auth/login", recorder.Header().Get("Location"))
 }
 
-// TestOpenLDAP runs against a real OpenLDAP, when KUI_TEST_OPENLDAP_CA names its CA:
-//
-//	docker run -d --name kui-openldap --hostname localhost -p 10389:389 -p 10637:636 \
-//	  -e LDAP_DOMAIN=example.org -e LDAP_ADMIN_PASSWORD=admin -e LDAP_TLS_VERIFY_CLIENT=never osixia/openldap:1.5.0
-//	docker exec kui-openldap cat /container/service/:ssl-tools/assets/default-ca/default-ca.pem > ca.pem
-//
-// with people alice (alice-pass, in cn=kafka-admins), bob (bob-pass) and a
-// user whose uid is literally "b*" (star-pass) under ou=people,dc=example,dc=org.
+// TestOpenLDAP runs against a real OpenLDAP when KUI_TEST_OPENLDAP_CA names
+// its CA: testdata/openldap/start.sh starts one with the users of seed.ldif
+// (alice in kafka-admins, bob, and a user whose uid is literally "b*").
 func TestOpenLDAP(t *testing.T) {
 	ca := os.Getenv("KUI_TEST_OPENLDAP_CA")
 	if ca == "" {

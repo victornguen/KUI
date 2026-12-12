@@ -26,13 +26,14 @@ func TestOAuthBearer(t *testing.T) {
 
 	mechanism, err := saslMechanism(SASLConfig{Mechanism: "oauthbearer", OAuth: &OAuthConfig{
 		TokenURL: server.URL, ClientID: "kui", ClientSecret: "s3cret", Scopes: []string{"kafka"},
+		Extensions: map[string]string{"logicalCluster": "lkc-1"},
 	}})
 	require.NoError(t, err)
 	assert.Equal(t, "OAUTHBEARER", mechanism.Name())
 	for range 2 {
 		_, message, err := mechanism.Authenticate(t.Context(), "broker:9092")
 		require.NoError(t, err)
-		assert.Contains(t, string(message), "auth=Bearer token-1")
+		assert.Contains(t, string(message), "auth=Bearer token-1\x01logicalCluster=lkc-1\x01")
 	}
 	assert.Equal(t, 1, calls, "the token is kept until it expires")
 

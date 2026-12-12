@@ -41,6 +41,7 @@ clusters:
       #   clientID: kui
       #   clientSecret: ${KAFKA_OAUTH_CLIENT_SECRET}
       #   scopes: [kafka]
+      #   extensions: {logicalCluster: lkc-xxxxx, identityPoolId: pool-xxxx} # Confluent Cloud
 
 # Optional login, one of: OpenID Connect SSO, an LDAP form, or a trusted
 # reverse proxy. Without one the UI is open.
