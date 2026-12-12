@@ -157,3 +157,37 @@ func TestSetMatching(t *testing.T) {
 		}
 	}
 }
+
+func TestMsgpackLimits(t *testing.T) {
+	serde := mustBuild(t, Format{Type: "msgpack"})
+	// Key order stays; non-string keys become text; timestamps read as time.
+	data := []byte{0x83, 0xa1, 'z', 0x01, 0xa1, 'a', 0x92, 0xc3, 0xcb, 0x40, 0x04, 0, 0, 0, 0, 0, 0, 0x07, 0xd6, 0xff, 0, 0, 0, 0x3c}
+	decoded, err := serde.Decode(data)
+	if err != nil || string(decoded) != `{"z":1,"a":[true,2.5],"7":"1970-01-01T00:01:00Z"}` {
+		t.Fatalf("decoded %s, %v", decoded, err)
+	}
+	for name, data := range map[string][]byte{
+		"map32 claiming 4 billion entries":   {0xdf, 0xff, 0xff, 0xff, 0xff, 0x01},
+		"array32 claiming 4 billion entries": {0xdd, 0xff, 0xff, 0xff, 0xff},
+		"deep nesting":                       bytes.Repeat([]byte{0x91}, 100_000),
+		"trailing bytes":                     {0x01, 0x02},
+		"short string":                       {0xa5, 'a'},
+	} {
+		if _, err := serde.Decode(data); err == nil {
+			t.Errorf("%s decoded", name)
+		}
+	}
+}
+
+func TestAvroEmbeddedRefusesCompression(t *testing.T) {
+	var container bytes.Buffer
+	encoder, err := ocf.NewEncoder(`"string"`, &container, ocf.WithCodec(ocf.Deflate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = encoder.Encode(strings.Repeat("a", 1000))
+	_ = encoder.Close()
+	if _, err := mustBuild(t, Format{Type: "avro-embedded"}).Decode(container.Bytes()); err == nil || !strings.Contains(err.Error(), "deflate") {
+		t.Fatalf("compressed container: %v", err)
+	}
+}

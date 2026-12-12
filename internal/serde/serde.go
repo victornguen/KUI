@@ -430,15 +430,7 @@ type msgpackSerde struct{}
 
 func (msgpackSerde) Name() string { return "msgpack" }
 
-func (msgpackSerde) Decode(data []byte) ([]byte, error) {
-	decoder := msgpack.NewDecoder(bytes.NewReader(data))
-	decoder.SetMapDecoder(func(decoder *msgpack.Decoder) (any, error) { return decoder.DecodeUntypedMap() })
-	value, err := decoder.DecodeInterface()
-	if err != nil {
-		return nil, fmt.Errorf("msgpack: %w", err)
-	}
-	return toJSON(value)
-}
+func (msgpackSerde) Decode(data []byte) ([]byte, error) { return msgpackToJSON(data) }
 
 func (msgpackSerde) Encode(data []byte) ([]byte, error) {
 	value, err := jsonFrom(data)
@@ -489,20 +481,31 @@ type avroEmbedded struct{}
 
 func (avroEmbedded) Name() string { return "avro-embedded" }
 
+// embeddedConfig bounds what one container may allocate.
+var embeddedConfig = avro.Config{MaxByteSliceSize: 1 << 20, MaxSliceAllocSize: 1 << 20}.Freeze()
+
+const maxEmbeddedOutput = 16 << 20
+
 func (avroEmbedded) Decode(data []byte) ([]byte, error) {
-	decoder, err := ocf.NewDecoder(bytes.NewReader(data))
+	decoder, err := ocf.NewDecoder(bytes.NewReader(data), ocf.WithDecoderConfig(embeddedConfig))
 	if err != nil {
 		return nil, fmt.Errorf("avro container: %w", err)
 	}
+	// Blocks are decompressed whole: a compressed block could expand without
+	// limit, so only uncompressed containers are read.
+	if codec := string(decoder.Metadata()["avro.codec"]); codec != "" && codec != "null" {
+		return nil, fmt.Errorf("avro container: %s-compressed containers are not shown", codec)
+	}
 	parsed := decoder.Schema()
 	var items []json.RawMessage
+	total := 0
 	for decoder.HasNext() {
 		var raw any
 		if err := decoder.Decode(&raw); err != nil {
 			return nil, fmt.Errorf("avro container: %w", err)
 		}
 		// Re-encode the record to read it in schema order.
-		encoded, err := avro.Marshal(parsed, raw)
+		encoded, err := embeddedConfig.Marshal(parsed, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -510,7 +513,8 @@ func (avroEmbedded) Decode(data []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if items = append(items, decoded); len(items) > 10_000 {
+		total += len(decoded)
+		if items = append(items, decoded); len(items) > 10_000 || total > maxEmbeddedOutput {
 			return nil, errors.New("avro container: too many records")
 		}
 	}

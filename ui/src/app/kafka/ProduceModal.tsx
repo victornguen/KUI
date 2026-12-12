@@ -229,8 +229,8 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
             headers: (values.headers ?? []).map((header) => ({ key: header.key, value: header.value ?? '' })),
             keySchema: values.key?.length ? choice(values.keySubject, values.keyMessage) : undefined,
             valueSchema: values.tombstone ? undefined : choice(values.valueSubject, values.valueMessage),
-            keySerde: values.keySubject === TOPIC_FORMAT && Boolean(values.key?.length),
-            valueSerde: values.valueSubject === TOPIC_FORMAT && !values.tombstone,
+            keySerde: values.keySubject === TOPIC_FORMAT && Boolean(values.key?.length) ? true : undefined,
+            valueSerde: values.valueSubject === TOPIC_FORMAT && !values.tombstone ? true : undefined,
           });
         }}
       >
