@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Demo data for the local try-out: topics, JSON, Avro and Protobuf messages,
-# a lagging consumer group, a connector, SCRAM users and ACLs.
+# a lagging consumer group, a connector, SCRAM users and ACLs, ksqlDB streams.
 # Run after `docker compose up -d --build`, from any directory. Running it
 # again does nothing once the demo topics exist.
 set -euo pipefail
@@ -124,4 +124,16 @@ acl '{"principal":"User:billing-service","host":"*","resourceType":"TOPIC","reso
 acl '{"principal":"User:billing-service","host":"*","resourceType":"GROUP","resourceName":"billing-","pattern":"PREFIXED","operation":"READ","permission":"ALLOW"}'
 acl '{"principal":"User:analytics","host":"*","resourceType":"TOPIC","resourceName":"orders","pattern":"PREFIXED","operation":"READ","permission":"ALLOW"}'
 acl '{"principal":"User:analytics","host":"*","resourceType":"TOPIC","resourceName":"payments","pattern":"LITERAL","operation":"READ","permission":"DENY"}'
+
+echo "creating ksqlDB streams and tables..."
+wait_for http://localhost:28088/info "ksqlDB"
+ksql() { # statements through KUI, which the compose file allows (bypassMasking)
+  curl -s -o /dev/null -X POST -H "$JSON" "$API/ksql/statements" -d "$(python3 -c 'import json, sys; print(json.dumps({"ksql": sys.argv[1], "properties": {"auto.offset.reset": "earliest"}}))' "$1")"
+}
+ksql "CREATE STREAM IF NOT EXISTS orders_stream (id INT, status VARCHAR, amount DOUBLE) WITH (KAFKA_TOPIC='orders', VALUE_FORMAT='JSON');
+CREATE TABLE IF NOT EXISTS orders_by_status AS SELECT status, COUNT(*) AS orders, ROUND(SUM(amount), 2) AS total FROM orders_stream GROUP BY status EMIT CHANGES;
+CREATE STREAM IF NOT EXISTS customers_stream (id INT, name VARCHAR, password VARCHAR) WITH (KAFKA_TOPIC='customers-json', VALUE_FORMAT='JSON', PARTITIONS=1);"
+if empty customers-json; then
+  ksql "INSERT INTO customers_stream (id, name, password) VALUES (1, 'Ann', 'hunter2'); INSERT INTO customers_stream (id, name, password) VALUES (2, 'Ben', 'letmein');"
+fi
 echo "done: open $KUI"
