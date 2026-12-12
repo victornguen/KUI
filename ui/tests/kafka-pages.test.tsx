@@ -473,13 +473,40 @@ describe('Kafka pages', { timeout: 30000 }, () => {
     expect(screen.queryByRole('link', { name: 'Schemas' })).not.toBeInTheDocument();
   });
 
-  it('marks schema-decoded messages and does not resend them as JSON', async () => {
-    renderAt('/clusters/local/topics/avro_topic');
+  it('resends schema-decoded messages encoded with their schema', async () => {
+    const fetchMock = renderAt('/clusters/local/topics/avro_topic');
 
     expect(await screen.findByText('order-1')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Edit and resend' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /expand row/i }));
     expect(await screen.findByText('Value: orders-value')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit and resend' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('orders-value · AVRO')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Produce' }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+    });
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+    const body = JSON.parse(call?.[1]?.body as string) as { value: string; valueSchema?: { subject: string } };
+    expect(body.valueSchema?.subject).toBe('orders-value');
+    expect(JSON.parse(body.value)).toEqual({ id: 1 });
+  });
+
+  it('does not resend masked messages', async () => {
+    const original = results['/api/v1/clusters/local/topics/avro_topic/messages'] as { items: object[] };
+    results['/api/v1/clusters/local/topics/avro_topic/messages'] = {
+      items: [{ ...original.items[0], masked: true }],
+      scanned: 1,
+      complete: true,
+    };
+    try {
+      renderAt('/clusters/local/topics/avro_topic');
+      expect(await screen.findByText('order-1')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Edit and resend' })).toBeDisabled();
+    } finally {
+      results['/api/v1/clusters/local/topics/avro_topic/messages'] = original;
+    }
   });
 
   it('lists connectors and pauses one', async () => {

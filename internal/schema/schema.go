@@ -18,6 +18,7 @@ import (
 
 	"github.com/bufbuild/protocompile"
 	"github.com/hamba/avro/v2"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/twmb/franz-go/pkg/sr"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -56,6 +57,7 @@ type decoder struct {
 	failedAt time.Time
 	avro     avro.Schema
 	proto    protoreflect.FileDescriptor
+	json     *jsonschema.Schema
 }
 
 // New creates the client; it does no network I/O.
@@ -83,6 +85,8 @@ type Decoded struct {
 	ID      int
 	Type    string // AVRO, PROTOBUF or JSON
 	Subject string
+	// Message is the Protobuf message's full name.
+	Message string
 	// Error: the payload names a known schema but could not be decoded with it.
 	Error string
 }
@@ -108,7 +112,8 @@ func (r *Registry) Decode(ctx context.Context, data []byte) ([]byte, *Decoded) {
 		return data, &Decoded{ID: id, Error: "schema " + strconv.Itoa(id) + ": " + found.err.Error()}
 	}
 	result := &Decoded{ID: id, Type: found.kind, Subject: found.subject}
-	decoded, err := found.decode(header, payload)
+	decoded, message, err := found.decode(header, payload)
+	result.Message = message
 	if err != nil {
 		result.Error = err.Error()
 		return data, result
@@ -116,47 +121,41 @@ func (r *Registry) Decode(ctx context.Context, data []byte) ([]byte, *Decoded) {
 	return decoded, result
 }
 
-func (d *decoder) decode(header sr.ConfluentHeader, payload []byte) ([]byte, error) {
+func (d *decoder) decode(header sr.ConfluentHeader, payload []byte) (decoded []byte, message string, err error) {
 	switch d.kind {
 	case "JSON":
 		if !json.Valid(payload) {
-			return nil, errors.New("not valid JSON")
+			return nil, "", errors.New("not valid JSON")
 		}
-		return payload, nil
+		return payload, "", nil
 	case "AVRO":
-		var value any
-		if err := avro.Unmarshal(d.avro, payload, &value); err != nil {
-			return nil, fmt.Errorf("avro: %w", err)
-		}
-		// hamba/avro yields nil without an error when the data ends early.
-		if value == nil && d.avro.Type() != avro.Null && d.avro.Type() != avro.Union {
-			return nil, errors.New("avro: data is shorter than the schema")
-		}
-		return json.Marshal(jsonSafe(value))
+		decoded, err := avroToJSON(d.avro, payload)
+		return decoded, "", err
 	case "PROTOBUF":
 		indexes, rest, err := header.DecodeIndex(payload, 64)
 		if err != nil {
-			return nil, fmt.Errorf("protobuf message index: %w", err)
+			return nil, "", fmt.Errorf("protobuf message index: %w", err)
 		}
 		descriptor, err := messageAt(d.proto, indexes)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		message := dynamicpb.NewMessage(descriptor)
-		if err := proto.Unmarshal(rest, message); err != nil {
-			return nil, fmt.Errorf("protobuf: %w", err)
+		name := string(descriptor.FullName())
+		value := dynamicpb.NewMessage(descriptor)
+		if err := proto.Unmarshal(rest, value); err != nil {
+			return nil, name, fmt.Errorf("protobuf: %w", err)
 		}
-		encoded, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(message)
+		encoded, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(value)
 		if err != nil {
-			return nil, err
+			return nil, name, err
 		}
 		var compact bytes.Buffer
 		if err := json.Compact(&compact, encoded); err != nil {
-			return nil, err
+			return nil, name, err
 		}
-		return compact.Bytes(), nil
+		return compact.Bytes(), name, nil
 	}
-	return nil, fmt.Errorf("unsupported schema type %s", d.kind)
+	return nil, "", fmt.Errorf("unsupported schema type %s", d.kind)
 }
 
 // messageAt follows Confluent message indexes: the first picks a top-level
@@ -175,22 +174,6 @@ func messageAt(file protoreflect.FileDescriptor, indexes []int) (protoreflect.Me
 		messages = result.Messages()
 	}
 	return result, nil
-}
-
-// jsonSafe turns Avro's generic values into ones encoding/json can write:
-// maps with non-string keys do not occur in Avro, but fixed is a byte array.
-func jsonSafe(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		for key, item := range typed {
-			typed[key] = jsonSafe(item)
-		}
-	case []any:
-		for index, item := range typed {
-			typed[index] = jsonSafe(item)
-		}
-	}
-	return value
 }
 
 func (r *Registry) decoder(ctx context.Context, id int) *decoder {
@@ -242,8 +225,181 @@ func (r *Registry) build(ctx context.Context, id int) *decoder {
 			result.proto, result.err = compileProto(ctx, schema.Schema, files)
 		}
 	case sr.TypeJSON:
+		files := map[string]string{}
+		if result.err = r.walkReferences(ctx, schema.References, map[string]bool{}, func(name, text string) error {
+			files[name] = text
+			return nil
+		}); result.err == nil {
+			result.json, result.err = compileJSONSchema(schema.Schema, files)
+		}
 	}
 	return result
+}
+
+// compileJSONSchema compiles a JSON Schema with its references. Nothing is
+// loaded from files or the network: a $ref outside the references fails.
+func compileJSONSchema(text string, references map[string]string) (*jsonschema.Schema, error) {
+	compiler := jsonschema.NewCompiler()
+	compiler.UseLoader(jsonschema.SchemeURLLoader{})
+	// A base that loads nothing: names resolve against it, never against
+	// the server's working directory.
+	const base = "https://schemas.kui.invalid/"
+	const main = base + "kui-main.json"
+	references["kui-main.json"] = text
+	for name, body := range references {
+		name = base + name
+		document, err := jsonschema.UnmarshalJSON(strings.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("json schema %s: %w", name, err)
+		}
+		if err := compiler.AddResource(name, document); err != nil {
+			return nil, fmt.Errorf("json schema %s: %w", name, err)
+		}
+	}
+	compiled, err := compiler.Compile(main)
+	if err != nil {
+		return nil, fmt.Errorf("json schema: %w", err)
+	}
+	return compiled, nil
+}
+
+// Encode turns JSON into the Confluent wire format with a version (-1:
+// latest) of the subject's schema. message picks a Protobuf message by full
+// name; empty means the first one, as Confluent's serializers do.
+func (r *Registry) Encode(ctx context.Context, subject string, version int, message string, data []byte) ([]byte, *Decoded, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	found, err := r.client.SchemaByVersion(ctx, subject, version)
+	if err != nil {
+		return nil, nil, wrap(err)
+	}
+	coder := r.decoder(ctx, found.ID)
+	if coder.err != nil {
+		var response *sr.ResponseError
+		if errors.As(coder.err, &response) {
+			return nil, nil, wrap(coder.err)
+		}
+		return nil, nil, &HTTPError{Status: http.StatusUnprocessableEntity, Message: fmt.Sprintf("schema %d: %v", found.ID, coder.err)}
+	}
+	encoded, err := coder.encode(found.ID, message, data)
+	if err != nil {
+		return nil, nil, &HTTPError{Status: http.StatusBadRequest, Message: fmt.Sprintf("%s version %d: %v", subject, found.Version, err)}
+	}
+	return encoded, &Decoded{ID: found.ID, Type: coder.kind, Subject: subject}, nil
+}
+
+func (d *decoder) encode(id int, message string, data []byte) ([]byte, error) {
+	var header sr.ConfluentHeader
+	switch d.kind {
+	case "AVRO":
+		body, err := jsonToAvro(d.avro, data)
+		if err != nil {
+			return nil, err
+		}
+		out, _ := header.AppendEncode(nil, id, nil)
+		return append(out, body...), nil
+	case "JSON":
+		document, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("not valid JSON: %w", err)
+		}
+		if err := d.json.Validate(document); err != nil {
+			return nil, validationMessage(err)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, data); err != nil {
+			return nil, err
+		}
+		out, _ := header.AppendEncode(nil, id, nil)
+		return append(out, compact.Bytes()...), nil
+	case "PROTOBUF":
+		descriptor, index, err := messageNamed(d.proto, message)
+		if err != nil {
+			return nil, err
+		}
+		value := dynamicpb.NewMessage(descriptor)
+		if err := protojson.Unmarshal(data, value); err != nil {
+			return nil, fmt.Errorf("%s: %w", descriptor.FullName(), err)
+		}
+		body, err := proto.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		out, _ := header.AppendEncode(nil, id, index)
+		return append(out, body...), nil
+	}
+	return nil, fmt.Errorf("unsupported schema type %s", d.kind)
+}
+
+// validationMessage lists JSON Schema failures as "path: problem".
+func validationMessage(err error) error {
+	var invalid *jsonschema.ValidationError
+	if !errors.As(err, &invalid) {
+		return err
+	}
+	var problems []string
+	var walk func(unit jsonschema.OutputUnit)
+	walk = func(unit jsonschema.OutputUnit) {
+		if unit.Error != nil && len(problems) < 5 {
+			problems = append(problems, cmpOr(unit.InstanceLocation, "/")+": "+unit.Error.String())
+		}
+		for _, nested := range unit.Errors {
+			walk(nested)
+		}
+	}
+	walk(*invalid.BasicOutput())
+	if len(problems) == 0 {
+		return errors.New("does not match the JSON schema")
+	}
+	return errors.New(strings.Join(problems, "; "))
+}
+
+// messageNamed finds a message by full name with its Confluent index path;
+// an empty name is the first message.
+func messageNamed(file protoreflect.FileDescriptor, name string) (protoreflect.MessageDescriptor, []int, error) {
+	if name == "" {
+		if file.Messages().Len() == 0 {
+			return nil, nil, errors.New("the schema has no messages")
+		}
+		return file.Messages().Get(0), []int{0}, nil
+	}
+	var find func(messages protoreflect.MessageDescriptors, path []int) (protoreflect.MessageDescriptor, []int)
+	find = func(messages protoreflect.MessageDescriptors, path []int) (protoreflect.MessageDescriptor, []int) {
+		for index := range messages.Len() {
+			message := messages.Get(index)
+			at := append(slices.Clone(path), index)
+			if string(message.FullName()) == name {
+				return message, at
+			}
+			if found, foundAt := find(message.Messages(), at); found != nil {
+				return found, foundAt
+			}
+		}
+		return nil, nil
+	}
+	if found, at := find(file.Messages(), nil); found != nil {
+		return found, at, nil
+	}
+	return nil, nil, fmt.Errorf("no message %q in the schema", name)
+}
+
+// Messages lists the full names of the messages of a Protobuf schema, in
+// file order with nested ones after their parent.
+func Messages(file protoreflect.FileDescriptor) []string {
+	var names []string
+	var walk func(messages protoreflect.MessageDescriptors)
+	walk = func(messages protoreflect.MessageDescriptors) {
+		for index := range messages.Len() {
+			message := messages.Get(index)
+			if message.IsMapEntry() {
+				continue
+			}
+			names = append(names, string(message.FullName()))
+			walk(message.Messages())
+		}
+	}
+	walk(file.Messages())
+	return names
 }
 
 // walkReferences visits referenced schemas, dependencies first.
@@ -337,7 +493,9 @@ type Subject struct {
 	// References are the schemas this one imports.
 	References    []sr.SchemaReference
 	Compatibility string
-	Error         string
+	// Messages are the Protobuf messages one can produce with.
+	Messages []string
+	Error    string
 }
 
 // Subjects lists subjects with their latest version, sorted by name.
@@ -385,6 +543,9 @@ func (r *Registry) Subject(ctx context.Context, name string, version int) (Subje
 	result := Subject{
 		Name: name, Type: typeName(schema.Type), Version: schema.Version, ID: schema.ID, Versions: versions,
 		Schema: schema.Schema.Schema, References: schema.References,
+	}
+	if coder := r.decoder(ctx, schema.ID); coder.err == nil && coder.proto != nil {
+		result.Messages = Messages(coder.proto)
 	}
 	for _, compatibility := range r.client.Compatibility(sr.WithParams(ctx, sr.DefaultToGlobal), name) {
 		if compatibility.Err == nil {

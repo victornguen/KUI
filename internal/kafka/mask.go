@@ -78,8 +78,9 @@ func (m *Masker) Apply(record Record) Record {
 		}
 	}
 	if len(m.fields) > 0 {
-		record.Key = m.maskJSON(record.Key)
-		record.Value = m.maskJSON(record.Value)
+		key, value := m.maskJSON(record.Key), m.maskJSON(record.Value)
+		record.Masked = record.Masked || !bytes.Equal(key, record.Key) || !bytes.Equal(value, record.Value)
+		record.Key, record.Value = key, value
 	}
 	return record
 }

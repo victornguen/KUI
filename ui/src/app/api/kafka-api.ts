@@ -63,11 +63,20 @@ export function fetchMessages({ cluster, topic, partition, from, offset, timesta
   return apiRequest(`${path}?${params.toString()}`, kafkaMessagesSchema);
 }
 
+/** A Schema Registry schema to encode a JSON key or value with. */
+export interface SchemaChoice {
+  subject: string;
+  /** Protobuf message full name; the first message when absent. */
+  message?: string | undefined;
+}
+
 export interface ProduceRequest {
   partition?: number | null;
   key: string | null;
   value: string | null;
   headers: { key: string; value: string }[];
+  keySchema?: SchemaChoice | undefined;
+  valueSchema?: SchemaChoice | undefined;
 }
 
 export function produceMessage(cluster: string, topic: string, message: ProduceRequest) {

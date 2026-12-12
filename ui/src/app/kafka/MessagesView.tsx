@@ -459,12 +459,16 @@ export function MessagesView({ cluster, topic, partitionIds, canProduce, onResen
                     const isBinary =
                       (message.key?.base64 !== undefined && message.key.text === undefined) ||
                       (message.value?.base64 !== undefined && message.value.text === undefined);
-                    const isDecoded = Boolean(message.keySchema ?? message.valueSchema);
-                    const resendBlocked = isDecoded
-                      ? 'Decoded with a schema, so it would be sent as plain JSON: use Copy'
-                      : isBinary
-                        ? 'Binary data cannot be edited: use Copy'
-                        : null;
+                    const undecoded = [message.keySchema, message.valueSchema].some(
+                      (schema) => schema !== undefined && (schema.error !== undefined || !schema.subject)
+                    );
+                    const resendBlocked = message.masked
+                      ? 'Masked data would be sent as shown: use Copy'
+                      : undecoded
+                        ? 'Not decoded with its schema: use Copy'
+                        : isBinary
+                          ? 'Binary data cannot be edited: use Copy'
+                          : null;
                     return (
                       <Space size={4}>
                         <Tooltip title={resendBlocked ?? 'Edit and send again'}>

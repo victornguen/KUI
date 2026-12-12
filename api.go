@@ -184,12 +184,15 @@ type messageItem struct {
 	// KeySchema and ValueSchema tell which schema decoded key or value.
 	KeySchema   *schemaRef `json:"keySchema,omitempty"`
 	ValueSchema *schemaRef `json:"valueSchema,omitempty"`
+	// Masked: masking changed the key or value, or withheld it.
+	Masked bool `json:"masked,omitempty"`
 }
 
 type schemaRef struct {
 	ID      int    `json:"id"`
 	Type    string `json:"type,omitempty"`
 	Subject string `json:"subject,omitempty"`
+	Message string `json:"message,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
 
@@ -197,7 +200,7 @@ func toSchemaRef(decoded *schema.Decoded) *schemaRef {
 	if decoded == nil {
 		return nil
 	}
-	return &schemaRef{ID: decoded.ID, Type: decoded.Type, Subject: decoded.Subject, Error: decoded.Error}
+	return &schemaRef{ID: decoded.ID, Type: decoded.Type, Subject: decoded.Subject, Message: decoded.Message, Error: decoded.Error}
 }
 
 // parseMessagesQuery validates the query string of the messages endpoint.
@@ -271,6 +274,7 @@ func toMessageItem(record kafka.Record) messageItem {
 		Headers:     []headerItem{},
 		KeySchema:   toSchemaRef(record.KeySchema),
 		ValueSchema: toSchemaRef(record.ValueSchema),
+		Masked:      record.Masked,
 	}
 	for _, header := range record.Headers {
 		value := kafka.Payload{}
@@ -306,18 +310,52 @@ type produceRequest struct {
 	Partition *int32  `json:"partition"`
 	Key       *string `json:"key"`
 	Value     *string `json:"value"`
-	Headers   []struct {
+	// KeySchema and ValueSchema encode the JSON key or value with a schema
+	// of the Schema Registry.
+	KeySchema   *schemaChoice `json:"keySchema"`
+	ValueSchema *schemaChoice `json:"valueSchema"`
+	Headers     []struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
 	} `json:"headers"`
 }
 
+type schemaChoice struct {
+	Subject string `json:"subject"`
+	// Version 0 or absent means the latest.
+	Version int `json:"version"`
+	// Message is the Protobuf message's full name; empty is the first one.
+	Message string `json:"message"`
+}
+
+// encodeWith encodes data with the chosen schema; nothing to encode is an error.
+func (a *api) encodeWith(r *http.Request, choice *schemaChoice, data []byte, part string) ([]byte, error) {
+	if choice == nil {
+		return data, nil
+	}
+	if data == nil {
+		return nil, &schema.HTTPError{Status: http.StatusBadRequest, Message: part + ": a null " + part + " cannot be encoded with a schema"}
+	}
+	if choice.Subject == "" || choice.Version < 0 {
+		return nil, &schema.HTTPError{Status: http.StatusBadRequest, Message: part + "Schema: subject is required, version must not be negative"}
+	}
+	registry, err := a.clusters.Registry(r.PathValue("cluster"))
+	if err != nil {
+		return nil, err
+	}
+	version := choice.Version
+	if version == 0 {
+		version = -1
+	}
+	encoded, _, err := registry.Encode(r.Context(), choice.Subject, version, choice.Message, data)
+	return encoded, err
+}
+
 // parseProduceRequest reads the JSON body of the produce endpoint. Key, value
 // and headers are UTF-8 text; a null key or value is sent as null (a null
 // value is a tombstone on compacted topics).
-func parseProduceRequest(w http.ResponseWriter, r *http.Request) (kafka.Message, error) {
-	var body produceRequest
-	if err := decodeJSON(w, r, &body); err != nil {
+func parseProduceRequest(w http.ResponseWriter, r *http.Request, body *produceRequest) (kafka.Message, error) {
+	if err := decodeJSON(w, r, body); err != nil {
 		return kafka.Message{}, err
 	}
 	message := kafka.Message{Partition: body.Partition}
@@ -344,9 +382,17 @@ func producedJSON(record kafka.Record) map[string]any {
 }
 
 func (a *api) produceMessage(w http.ResponseWriter, r *http.Request) {
-	message, err := parseProduceRequest(w, r)
+	var body produceRequest
+	message, err := parseProduceRequest(w, r, &body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if message.Key, err = a.encodeWith(r, body.KeySchema, message.Key, "key"); err == nil {
+		message.Value, err = a.encodeWith(r, body.ValueSchema, message.Value, "value")
+	}
+	if err != nil {
+		a.fail(w, r, err)
 		return
 	}
 	record, err := a.clusters.Produce(r.Context(), r.PathValue("cluster"), r.PathValue("topic"), message)

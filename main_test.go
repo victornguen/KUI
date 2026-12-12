@@ -155,7 +155,7 @@ func TestLoadConfigExpandsEnvInValuesOnly(t *testing.T) {
 func TestParseProduceRequest(t *testing.T) {
 	parse := func(body string) (kafka.Message, error) {
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/clusters/c/topics/t/messages", strings.NewReader(body))
-		return parseProduceRequest(httptest.NewRecorder(), r)
+		return parseProduceRequest(httptest.NewRecorder(), r, &produceRequest{})
 	}
 	message, err := parse(`{"key":"k","value":"{\"a\":1}","partition":2,"headers":[{"key":"h","value":"v"}]}`)
 	require.NoError(t, err)

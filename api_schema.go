@@ -26,13 +26,14 @@ type subjectItem struct {
 	Schema        string               `json:"schema,omitempty"`
 	References    []sr.SchemaReference `json:"references,omitempty"`
 	Compatibility string               `json:"compatibility,omitempty"`
+	Messages      []string             `json:"messages,omitempty"`
 	Error         string               `json:"error,omitempty"`
 }
 
 func toSubjectItem(subject schema.Subject) subjectItem {
 	return subjectItem{
 		Name: subject.Name, Type: subject.Type, Version: subject.Version, ID: subject.ID, Versions: subject.Versions,
-		Schema: subject.Schema, References: subject.References, Compatibility: subject.Compatibility, Error: subject.Error,
+		Schema: subject.Schema, References: subject.References, Compatibility: subject.Compatibility, Messages: subject.Messages, Error: subject.Error,
 	}
 }
 

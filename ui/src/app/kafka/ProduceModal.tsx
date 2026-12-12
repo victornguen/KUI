@@ -1,13 +1,14 @@
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Alert, App, Button, Checkbox, Form, Input, Modal, Segmented, Select, Space } from 'antd';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { EditorMode } from '@/shared/ui/CodeEditor';
 import { LazyCodeEditor } from '@/shared/ui/LazyCodeEditor';
 
-import { produceMessage, type ProduceRequest } from '../api/kafka-api';
-import type { Topic } from '../api/schemas';
+import { fetchSubject, fetchSubjects, produceMessage, type ProduceRequest, type SchemaChoice } from '../api/kafka-api';
+import type { Subject, Topic } from '../api/schemas';
+import { useCluster } from '../cluster/useCluster';
 
 const MODES: { value: EditorMode; label: string }[] = [
   { value: 'json', label: 'JSON' },
@@ -31,6 +32,64 @@ interface ProduceValues {
   value?: string;
   tombstone?: boolean;
   headers?: { key: string; value?: string }[];
+  /** Subjects to encode with; empty: send the text as is. */
+  keySubject?: string;
+  keyMessage?: string;
+  valueSubject?: string;
+  valueMessage?: string;
+}
+
+type Part = 'key' | 'value';
+
+/** Picks the schema a key or value is encoded with, and the Protobuf message. */
+function SchemaPicker({ cluster, part, subjects }: { cluster: string; part: Part; subjects: Subject[] }) {
+  const form = Form.useFormInstance<ProduceValues>();
+  const subject = Form.useWatch<string | undefined>(`${part}Subject`, form);
+  const info = subjects.find((item) => item.name === subject);
+  const detail = useQuery({
+    queryKey: ['schema', cluster, subject, undefined],
+    queryFn: () => fetchSubject(cluster, subject ?? ''),
+    enabled: info?.type === 'PROTOBUF',
+  });
+  const messages = detail.data?.messages ?? [];
+  return (
+    <Space size={4}>
+      <Form.Item noStyle name={`${part}Subject`}>
+        <Select
+          size="small"
+          showSearch
+          aria-label={`${part === 'key' ? 'Key' : 'Value'} schema`}
+          style={{ width: 300 }}
+          options={[
+            { value: '', label: 'No schema: send as text' },
+            ...subjects.map((item) => ({ value: item.name, label: `${item.name} · ${item.type}` })),
+          ]}
+        />
+      </Form.Item>
+      {messages.length > 1 && (
+        <Form.Item noStyle name={`${part}Message`}>
+          <Select
+            size="small"
+            allowClear
+            aria-label={`${part === 'key' ? 'Key' : 'Value'} message`}
+            placeholder={messages[0]}
+            style={{ width: 240 }}
+            options={messages.map((name) => ({ value: name, label: name }))}
+          />
+        </Form.Item>
+      )}
+    </Space>
+  );
+}
+
+function choice(subject: string | undefined, message: string | undefined): SchemaChoice | undefined {
+  return subject ? { subject, message: message ?? undefined } : undefined;
+}
+
+/** The TopicNameStrategy subject of the topic, when it exists. */
+function defaultSubject(subjects: Subject[], topic: string, part: Part): string {
+  const name = `${topic}-${part}`;
+  return subjects.some((item) => item.name === name) ? name : '';
 }
 
 /** A message to start from, for "edit and resend". */
@@ -38,6 +97,9 @@ export interface ProduceDraft {
   key?: string | undefined;
   value?: string | null | undefined;
   headers?: { key: string; value: string }[];
+  /** Schemas the key and value were decoded with, to encode them again. */
+  keySchema?: SchemaChoice | undefined;
+  valueSchema?: SchemaChoice | undefined;
   /** Shown above the form, e.g. which headers were left out. */
   note?: string | undefined;
 }
@@ -70,6 +132,24 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
   const target = (Form.useWatch('topic', form) as string | undefined) ?? topic;
   const [mode, setMode] = useState<EditorMode>(() => initialMode(draft?.value));
   const { message } = App.useApp();
+  const { info } = useCluster();
+  const subjects = useQuery({
+    queryKey: ['schemas', cluster],
+    queryFn: () => fetchSubjects(cluster),
+    enabled: info?.schemaRegistry === true,
+    staleTime: 60_000,
+  });
+  const subjectList = subjects.data ?? [];
+  const valueSubject = Form.useWatch<string | undefined>('valueSubject', form);
+  const encoded = Boolean(valueSubject);
+  // A new message starts with the topic's own subjects once they are known.
+  useEffect(() => {
+    if (draft || !subjects.data) return;
+    if (!form.isFieldTouched('keySubject'))
+      form.setFieldValue('keySubject', defaultSubject(subjects.data, topic, 'key'));
+    if (!form.isFieldTouched('valueSubject'))
+      form.setFieldValue('valueSubject', defaultSubject(subjects.data, topic, 'value'));
+  }, [draft, form, subjects.data, topic]);
   const produce = useMutation({
     mutationFn: ({ topic: to, ...request }: ProduceRequest & { topic: string }) => produceMessage(cluster, to, request),
     onSuccess: (result, request) => {
@@ -111,6 +191,10 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
           value: pretty(draft?.value),
           tombstone: draft?.value === null,
           headers: draft?.headers,
+          keySubject: draft?.keySchema?.subject ?? '',
+          keyMessage: draft?.keySchema?.message,
+          valueSubject: draft?.valueSchema?.subject ?? '',
+          valueMessage: draft?.valueSchema?.message,
         }}
         onFinish={(values) => {
           produce.mutate({
@@ -119,6 +203,8 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
             key: values.key?.length ? values.key : null,
             value: values.tombstone ? null : (values.value ?? ''),
             headers: (values.headers ?? []).map((header) => ({ key: header.key, value: header.value ?? '' })),
+            keySchema: values.key?.length ? choice(values.keySubject, values.keyMessage) : undefined,
+            valueSchema: values.tombstone ? undefined : choice(values.valueSubject, values.valueMessage),
           });
         }}
       >
@@ -129,8 +215,12 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
               showSearch
               style={{ width: 320 }}
               options={topics.filter((item) => !item.internal).map((item) => ({ value: item.name, label: item.name }))}
-              onChange={() => {
+              onChange={(next: string) => {
                 form.setFieldValue('partition', undefined);
+                if (!draft) {
+                  form.setFieldValue('keySubject', defaultSubject(subjectList, next, 'key'));
+                  form.setFieldValue('valueSubject', defaultSubject(subjectList, next, 'value'));
+                }
               }}
             />
           </Form.Item>
@@ -142,23 +232,36 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
             <Select allowClear placeholder="By key" style={{ width: 140 }} options={partitionOptions} />
           </Form.Item>
         </Space>
-        <Form.Item name="key" label="Key" tooltip="Empty: no key">
-          <Input placeholder="optional" />
+        <Form.Item
+          label={
+            <Space>
+              Key
+              {subjectList.length > 0 && <SchemaPicker cluster={cluster} part="key" subjects={subjectList} />}
+            </Space>
+          }
+          tooltip="Empty: no key. With a schema, the key is JSON."
+        >
+          <Form.Item noStyle name="key">
+            <Input placeholder="optional" aria-label="Key" />
+          </Form.Item>
         </Form.Item>
         <Form.Item
           label={
             <Space>
               Value
-              <Segmented<EditorMode>
-                size="small"
-                options={MODES}
-                value={mode}
-                onChange={(next) => {
-                  setMode(next);
-                  form.setFields([{ name: 'value', errors: [] }]);
-                }}
-              />
-              {mode === 'json' && (
+              {subjectList.length > 0 && <SchemaPicker cluster={cluster} part="value" subjects={subjectList} />}
+              {!encoded && (
+                <Segmented<EditorMode>
+                  size="small"
+                  options={MODES}
+                  value={mode}
+                  onChange={(next) => {
+                    setMode(next);
+                    form.setFields([{ name: 'value', errors: [] }]);
+                  }}
+                />
+              )}
+              {(mode === 'json' || encoded) && (
                 <Button size="small" disabled={isTombstone} onClick={format}>
                   Format
                 </Button>
@@ -172,15 +275,20 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
             rules={[
               {
                 validator: (_, value: string | undefined) => {
-                  const error = mode === 'json' && !isTombstone && value?.trim() ? jsonError(value) : null;
-                  return error === null
-                    ? Promise.resolve()
-                    : Promise.reject(new Error(`Invalid JSON: ${error}. Switch to Text to send it as is.`));
+                  const error = (mode === 'json' || encoded) && !isTombstone && value?.trim() ? jsonError(value) : null;
+                  if (error === null) return Promise.resolve();
+                  return Promise.reject(
+                    new Error(
+                      encoded
+                        ? `Invalid JSON: ${error}. The schema encodes JSON.`
+                        : `Invalid JSON: ${error}. Switch to Text to send it as is.`
+                    )
+                  );
                 },
               },
             ]}
           >
-            <LazyCodeEditor mode={mode} readOnly={isTombstone} ariaLabel="Value" />
+            <LazyCodeEditor mode={encoded ? 'json' : mode} readOnly={isTombstone} ariaLabel="Value" />
           </Form.Item>
         </Form.Item>
         <Form.Item name="tombstone" valuePropName="checked">

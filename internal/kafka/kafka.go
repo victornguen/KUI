@@ -151,6 +151,8 @@ type Record struct {
 	// the Schema Registry wire format; Key and Value then hold JSON.
 	KeySchema   *schema.Decoded
 	ValueSchema *schema.Decoded
+	// Masked: masking changed or withheld the key or value.
+	Masked bool
 }
 
 // Window returns the half-open offset interval [start, stop) to read.

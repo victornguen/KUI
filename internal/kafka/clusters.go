@@ -5,6 +5,7 @@
 package kafka
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -505,8 +506,9 @@ func (c *Clusters) prepare(ctx context.Context, cluster *cluster, topic string, 
 		// Masking works on JSON: undecoded schema data would show masked
 		// fields in clear, so it is withheld while field rules exist.
 		if c.masker.HasFields() {
-			record.Key = withheld(record.Key, record.KeySchema)
-			record.Value = withheld(record.Value, record.ValueSchema)
+			key, value := withheld(record.Key, record.KeySchema), withheld(record.Value, record.ValueSchema)
+			record.Masked = !bytes.Equal(key, record.Key) || !bytes.Equal(value, record.Value)
+			record.Key, record.Value = key, value
 		}
 	}
 	if cluster.protected(topic) {

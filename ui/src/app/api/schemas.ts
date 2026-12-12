@@ -16,6 +16,7 @@ export const schemaRefSchema = z.object({
   id: z.number(),
   type: z.string().optional(),
   subject: z.string().optional(),
+  message: z.string().optional(),
   error: z.string().optional(),
 });
 export type SchemaRef = z.infer<typeof schemaRefSchema>;
@@ -29,6 +30,7 @@ export const subjectSchema = z.object({
   schema: z.string().default(''),
   references: z.array(z.object({ name: z.string(), subject: z.string(), version: z.number() })).default([]),
   compatibility: z.string().optional(),
+  messages: z.array(z.string()).default([]),
   error: z.string().optional(),
 });
 export type Subject = z.infer<typeof subjectSchema>;
@@ -162,6 +164,7 @@ export const kafkaMessagesSchema = z.object({
       headers: list(z.object({ key: z.string(), value: payloadSchema, masked: z.boolean().optional() })),
       keySchema: schemaRefSchema.optional(),
       valueSchema: schemaRefSchema.optional(),
+      masked: z.boolean().optional(),
     })
   ),
   scanned: z.number(),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 const (
 	avroSchema  = `{"type":"record","name":"Order","fields":[{"name":"id","type":"long"},{"name":"note","type":["null","string"]}]}`
+	jsonSchema  = `{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}`
 	protoSchema = `syntax = "proto3"; package demo; message Other { int32 x = 1; } message Order { message Line { string sku = 1; } int64 id = 1; Line line = 2; }`
 )
 
@@ -27,14 +29,20 @@ func fakeRegistry(t *testing.T) (*Registry, *atomic.Int32) {
 	schemas := map[string]string{
 		"1": `{"schema":` + quote(avroSchema) + `}`,
 		"2": `{"schemaType":"PROTOBUF","schema":` + quote(protoSchema) + `}`,
-		"3": `{"schemaType":"JSON","schema":"{}"}`,
+		"3": `{"schemaType":"JSON","schema":` + quote(jsonSchema) + `}`,
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasPrefix(r.URL.Path, "/subjects/orders-value/versions/") {
-			_, _ = w.Write([]byte(`{"subject":"orders-value","version":1,"id":1,"schema":` + quote(avroSchema) + `}`))
-			return
+		for subject, id := range map[string]string{"orders-value": "1", "shipments-value": "2", "events-value": "3"} {
+			if strings.HasPrefix(r.URL.Path, "/subjects/"+subject+"/versions/") {
+				var stored map[string]any
+				_ = json.Unmarshal([]byte(schemas[id]), &stored)
+				stored["subject"], stored["version"], stored["id"] = subject, 1, json.Number(id)
+				encoded, _ := json.Marshal(stored)
+				_, _ = w.Write(encoded)
+				return
+			}
 		}
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/schemas/ids/"), "/")
 		body, ok := schemas[parts[0]]
@@ -140,4 +148,59 @@ func protoValueInt(value int64) protoreflect.Value     { return protoreflect.Val
 func protoValueString(value string) protoreflect.Value { return protoreflect.ValueOfString(value) }
 func protoValueMessage(value proto.Message) protoreflect.Value {
 	return protoreflect.ValueOfMessage(value.ProtoReflect())
+}
+
+func TestEncode(t *testing.T) {
+	registry, _ := fakeRegistry(t)
+	ctx := context.Background()
+	for _, test := range []struct{ subject, message, input, want string }{
+		{"orders-value", "", `{"note":"rush","id":42}`, `{"id":42,"note":"rush"}`},
+		{"orders-value", "", `{"id":7,"note":null}`, `{"id":7,"note":null}`},
+		{"shipments-value", "", `{"x":3}`, `{"x":3}`},
+		{"shipments-value", "demo.Order.Line", `{"sku":"A-1"}`, `{"sku":"A-1"}`},
+		{"shipments-value", "demo.Order", `{"id":"5","line":{"sku":"B"}}`, `{"id":"5","line":{"sku":"B"}}`},
+		{"events-value", "", `{"id": 1, "extra": true}`, `{"id":1,"extra":true}`},
+	} {
+		encoded, decoded, err := registry.Encode(ctx, test.subject, -1, test.message, []byte(test.input))
+		if err != nil {
+			t.Fatalf("%s %s: %v", test.subject, test.input, err)
+		}
+		if decoded.Subject != test.subject {
+			t.Errorf("subject = %q", decoded.Subject)
+		}
+		back, info := registry.Decode(ctx, encoded)
+		if info == nil || info.Error != "" || string(back) != test.want {
+			t.Errorf("%s %s: round trip = %s (%+v), want %s", test.subject, test.input, back, info, test.want)
+		}
+	}
+	for _, test := range []struct{ subject, message, input, want string }{
+		{"orders-value", "", `{"id":"x"}`, "id: expected an integer"},
+		{"orders-value", "", `{"note":"n"}`, "id: required"},
+		{"orders-value", "", `{"id":1,"note":null,"other":1}`, "other: not in the schema"},
+		{"shipments-value", "demo.Nope", `{}`, "no message"},
+		{"shipments-value", "", `{"x":"y"}`, "demo.Other"},
+		{"events-value", "", `{"name":"no id"}`, "/: missing property 'id'"},
+		{"events-value", "", `not json`, "not valid JSON"},
+	} {
+		_, _, err := registry.Encode(ctx, test.subject, -1, test.message, []byte(test.input))
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) || httpErr.Status != http.StatusBadRequest || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s %s: err = %v, want 400 with %q", test.subject, test.input, err, test.want)
+		}
+	}
+	if _, _, err := registry.Encode(ctx, "missing-value", -1, "", []byte(`{}`)); err == nil || err.(*HTTPError).Status != http.StatusNotFound {
+		t.Errorf("unknown subject: %v", err)
+	}
+}
+
+func TestJSONSchemaLoadsNothing(t *testing.T) {
+	if _, err := compileJSONSchema(`{"$ref":"file:///etc/hosts"}`, map[string]string{}); err == nil {
+		t.Fatal("a file $ref compiled")
+	}
+	if _, err := compileJSONSchema(`{"$ref":"https://example.com/s.json"}`, map[string]string{}); err == nil {
+		t.Fatal("a remote $ref compiled")
+	}
+	if _, err := compileJSONSchema(`{"$ref":"address.json"}`, map[string]string{"address.json": `{"type":"string"}`}); err != nil {
+		t.Fatalf("reference: %v", err)
+	}
 }

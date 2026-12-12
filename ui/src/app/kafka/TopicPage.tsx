@@ -47,6 +47,12 @@ function draftOf(message: MessageRow): ProduceDraft {
     headers: message.headers
       .filter((header) => !masked.includes(header))
       .map((header) => ({ key: header.key, value: header.value.text ?? '' })),
+    keySchema: message.keySchema?.subject
+      ? { subject: message.keySchema.subject, message: message.keySchema.message }
+      : undefined,
+    valueSchema: message.valueSchema?.subject
+      ? { subject: message.valueSchema.subject, message: message.valueSchema.message }
+      : undefined,
     note:
       masked.length > 0
         ? `${String(masked.length)} masked or binary headers were left out. Use Copy to send the message exactly as it is.`
