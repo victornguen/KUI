@@ -2,11 +2,11 @@
 
 List any number of Connect clusters under a Kafka cluster's `connect`. The page shows every connector with its class, state and running tasks; failed tasks stand out.
 
-![Connect](https://raw.githubusercontent.com/victornguen/KUI/main/docs/images/connect.png)
+![Connect](../images/connect.png)
 
 A connector page shows its state, worker, topics, tasks (with error traces) and settings.
 
-![Connector](https://raw.githubusercontent.com/victornguen/KUI/main/docs/images/connector.png)
+![Connector](../images/connector.png)
 
 Admins can create connectors from the installed plugins, edit settings, pause, resume, restart the connector or a single task, and delete it.
 

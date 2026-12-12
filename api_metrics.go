@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -102,7 +103,7 @@ func (a *api) clusterMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	result["times"], result["messagesPerSecond"], result["health"] = times, total, health
 	result["intervalSeconds"] = samples[len(samples)-1].At.Sub(samples[len(samples)-2].At).Seconds()
-	result["topics"] = topOf(perTopic, query.Get("topic"), byTotal)
+	result["topics"] = topOf(withoutInternal(perTopic, query.Get("topic")), query.Get("topic"), byTotal)
 	result["groups"] = topOf(perGroup, query.Get("group"), byLast)
 	rates := map[string]float64{}
 	for topic, values := range perTopic {
@@ -110,6 +111,14 @@ func (a *api) clusterMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	result["topicRates"] = rates
 	writeJSON(w, http.StatusOK, result)
+}
+
+// withoutInternal leaves out internal topics (_schemas, ksqlDB repartitions and
+// the like) as the topic list does, unless one is asked for by name.
+func withoutInternal(all map[string][]float64, wanted string) map[string][]float64 {
+	result := maps.Clone(all)
+	maps.DeleteFunc(result, func(name string, _ []float64) bool { return name != wanted && kafka.Protected(name) })
+	return result
 }
 
 func round(value float64) float64 { return float64(int64(value*100+0.5)) / 100 }

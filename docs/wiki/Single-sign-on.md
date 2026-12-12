@@ -1,5 +1,7 @@
 # Single sign-on
 
+For a directory login form or a login proxy instead, see [[LDAP and proxy login]].
+
 KUI signs users in with any OpenID Connect provider: Keycloak, Okta, Auth0, Google, Entra ID, Dex and others.
 
 1. Register a confidential client at the provider, with the redirect URI `https://<kui-host>/auth/callback` and the scopes `openid email profile`. For group rules, add a `groups` claim to the ID token (in Keycloak, a "Group Membership" mapper).

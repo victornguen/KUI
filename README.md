@@ -1,30 +1,34 @@
 # KUI
 
-A fast web UI for Kafka: browse, search, tail and produce messages, watch consumer lag, manage topics, offsets, schemas, connectors, ACLs and users. One small container (Go backend plus a React UI), optional single sign-on through any OpenID Connect provider, roles with an audit log, and a Helm chart.
+A fast web UI for Kafka: browse, search, tail and produce messages in JSON, Avro, Protobuf and more; watch throughput and consumer lag; manage topics, offsets, schemas, connectors, ksqlDB, ACLs and users. One small container (Go backend plus a React UI), login through OpenID Connect, LDAP or a login proxy, roles with an audit log, and a Helm chart.
 
 - **Topics** across any number of clusters, with partitions and approximate message counts.
 - **Messages** read from the end, the beginning, an offset or a point in time, without a consumer group and without committing offsets.
 - **Live tail:** new messages stream in as they arrive, filtered by the same search.
 - **Search** with a query language: `header.source=billing value.data.amount>100 -key:*`. It supports JSON paths, regular expressions, time ranges and AND/OR/NOT. Search from the end walks newest to oldest and stops once it has enough matches.
-- **Produce** messages in a VS Code-like editor (JSON, XML, text) to any partition, edit and resend a message, copy one to another topic byte for byte, or export results as JSON.
+- **Produce** messages in a VS Code-like editor (JSON, XML, text) to any partition, encoded with a Schema Registry subject or the topic's format; edit and resend a message, copy one to another topic byte for byte, or export results as JSON.
+- **Formats** without a registry, per topic: Protobuf from `.proto` files or descriptor sets, Avro from schema files, MessagePack, CBOR, numbers, UUIDs, hex and base64, decoded for reading and search and encoded for producing.
+- **Metrics** without JMX: messages per second per topic, lag per group over time, busiest topics and leader skew, plus an optional Prometheus endpoint.
 - **Consumer groups:** members, lag per partition, offset reset (earliest, latest, a time, an offset, or shift by N) and delete.
 - **Topics:** create with settings, edit settings, add partitions, purge messages, delete; partitions with leaders, replicas and in-sync replicas, sizes, and the groups consuming each topic.
 - **Brokers:** controller, racks, disk use, partition leadership and every broker setting; under-replicated and offline partitions at a glance.
-- **Schema Registry:** Avro, Protobuf and JSON Schema messages are decoded to JSON for viewing, searching and masking; browse subjects and versions, set compatibility, register and delete schemas.
+- **Schema Registry:** Avro, Protobuf and JSON Schema messages are decoded to JSON for viewing, searching and masking, and encoded when producing; browse subjects and versions, set compatibility, register and delete schemas.
 - **Kafka Connect:** connectors across Connect clusters with state and failed tasks, error traces, settings (secrets masked), create, pause, resume, restart and delete.
+- **ksqlDB:** streams, tables and persistent queries; an SQL editor for statements and pull or push queries (admins, after an operator opts in).
 - **Security:** ACLs (list, create, delete) and SCRAM users (create, change password, delete).
-- **Roles and audit:** viewer, producer and admin per cluster from SSO groups or emails; every change is logged with the user.
+- **Roles and audit:** viewer, producer and admin per cluster from login groups or emails; every change is logged with the user.
 - **Viewers** for JSON (as a tree, including JSON nested inside strings), XML, JWT and binary data (as a hex dump).
 - **Masking:** headers and JSON fields you choose are hidden everywhere: list, search, export. A JWT keeps its claims but loses its signature.
-- **Connectivity:** TLS, mTLS and SASL (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512).
-- **SSO** through OIDC: Keycloak, Okta, Auth0, Google, Entra ID, Dex and others. Access can be limited by email, email domain or group.
+- **Connectivity:** TLS, mTLS and SASL (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, AWS MSK IAM, OAUTHBEARER).
+- **Login:** OIDC (Keycloak, Okta, Auth0, Google, Entra ID, Dex and others), LDAP or Active Directory, or headers from a login proxy (oauth2-proxy, Authelia, Pomerium). Access can be limited by email, email domain or group.
+- **Bounded memory:** capped fetches and concurrent scans, and a Go memory limit derived from the container's, so deep searches on large topics do not take KUI down.
 
 Screenshots and guides for every page: [docs/wiki](docs/wiki/Home.md) (also on the [project wiki](https://github.com/victornguen/KUI/wiki)).
 
 ## Quick start
 
 ```sh
-docker compose up --build        # Kafka, Schema Registry, Connect and KUI: http://localhost:8080
+docker compose up --build        # Kafka, Schema Registry, Connect, ksqlDB and KUI: http://localhost:8080
 ./compose/seed.sh                # optional demo data
 ```
 
@@ -83,9 +87,17 @@ KUI reads a YAML file, passed as `-config path` or `KUI_CONFIG=path`. See [`conf
 | `KUI_STATIC_DIR` | Built UI directory (`/ui` in the image) |
 | `KUI_SCHEMA_REGISTRY_URL` | Schema Registry of that cluster |
 | `KUI_CONNECT_URL` | Kafka Connect of that cluster |
+| `KUI_KSQLDB_URL` | ksqlDB of that cluster; `KUI_KSQLDB_BYPASS_MASKING=true` lets admins run SQL |
+| `KUI_METRICS_LISTEN` | Prometheus `/metrics` address, e.g. `:9308` |
 | `KUI_DEFAULT_ROLE` | `viewer`, `producer` (default) or `admin`: see Roles |
 
-## Single sign-on
+Unknown keys in the config are errors, so a misspelt setting stops KUI at start instead of being ignored. AWS MSK IAM, OAUTHBEARER, message formats (`serdes`), `metrics` and resource limits: see the [Configuration](docs/wiki/Configuration.md), [Message formats](docs/wiki/Message-formats.md) and [Metrics](docs/wiki/Metrics.md) pages.
+
+## Login
+
+KUI has three login modes; set one. Without any, the UI is open.
+
+### Single sign-on (OIDC)
 
 1. Register a confidential OIDC client at your identity provider:
    - redirect URI: `https://<kui-host>/auth/callback`
@@ -99,7 +111,11 @@ KUI reads a YAML file, passed as `-config path` or `KUI_CONFIG=path`. See [`conf
 
 The login uses the authorization code flow with PKCE, `state` and `nonce`. The session is an HMAC-signed, HttpOnly, SameSite=Lax cookie, and it is `Secure` when the redirect URL is HTTPS. `/auth/logout` clears it and calls the provider's `end_session_endpoint` if it has one. KUI discovers the provider at startup, so it will not start while the issuer URL is unreachable.
 
-Without SSO, anyone who can reach KUI can read every topic and gets `access.defaultRole`. In that case keep it on a private network or behind an authenticating proxy.
+### LDAP and login proxies
+
+`auth.ldap` shows a login form and checks the password against a directory: KUI searches the user as a service account, reads the groups, and binds as the user, over LDAPS or StartTLS, with failed logins throttled. `auth.proxy` trusts a user (and optional groups) header from a login proxy such as oauth2-proxy or Authelia, only on connections from `trustedProxies`. Details: [LDAP and proxy login](docs/wiki/LDAP-and-proxy-login.md).
+
+Without a login, anyone who can reach KUI can read every topic and gets `access.defaultRole`. In that case keep it on a private network.
 
 ## Roles and audit log
 
@@ -109,7 +125,7 @@ Without SSO, anyone who can reach KUI can read every topic and gets `access.defa
 | `producer` | also produce, resend and copy messages |
 | `admin` | also create, change, purge and delete topics; reset offsets and delete groups; manage schemas, connectors, ACLs and SCRAM users |
 
-`access.defaultRole` (default `producer`) applies to everyone without SSO and to users matching no rule, so admin actions stay off until you opt in. Rules give a role to SSO users by email, email domain or group, on clusters matching glob patterns; a user gets the highest matching role. Roles are resolved at login, so a changed rule applies at the next login. `readOnly: true` on a cluster makes everyone a viewer there, and internal topics can never be changed: `__…` and `_…` names (`_schemas`, `_confluent-*`), Kafka Connect storage topics (`connect-configs`, `connect-offsets`, `connect-status` and similar), and any `protectedTopics` glob set on the cluster. Writing them would bypass the admin role, since a record there is a schema or a connector. Secret-looking JSON fields in those topics are masked when read.
+`access.defaultRole` (default `producer`) applies to everyone without a login and to users matching no rule, so admin actions stay off until you opt in. Rules give a role to signed-in users by email, email domain or group, on clusters matching glob patterns; a user gets the highest matching role. Roles are resolved at login, so a changed rule applies at the next login. `readOnly: true` on a cluster makes everyone a viewer there, and internal topics (hidden from the list by default) can never be changed: `__…` and `_…` names (`_schemas`, `_confluent-*`, ksqlDB's `_confluent-ksql-*`), Kafka Connect storage topics (`connect-configs`, `connect-offsets`, `connect-status` and similar), and any `protectedTopics` glob set on the cluster. Writing them would bypass the admin role, since a record there is a schema or a connector. Secret-looking JSON fields in those topics are masked when read.
 
 ```yaml
 access:
@@ -149,9 +165,21 @@ clusters:
         password: ${CONNECT_PASSWORD}
 ```
 
-Messages in the Confluent wire format (a zero byte and a 4-byte schema ID) are decoded with the schema they name; anything else is shown as it is. The decoded JSON is what search and masking see. Producing does not encode with a schema, and "edit and resend" is off for decoded messages; "copy to topic" sends the original bytes.
+Messages in the Confluent wire format (a zero byte and a 4-byte schema ID) are decoded with the schema they name; other formats can be set per topic with `serdes`. The decoded JSON is what search and masking see. Producing can encode with a subject (Avro, Protobuf, JSON Schema with validation), and "edit and resend" reuses the subject the message was decoded with; a message with masked fields cannot be resent. "Copy to topic" sends the original bytes.
 
 Connector settings whose names look secret (`password`, `secret`, `token`, `key`, `jaas`, `auth`, …) and passwords inside URLs are shown as `******`, also in error traces. Saving settings that still contain `******` keeps the stored secret, unless a URL, host or other endpoint setting changed: then the secret must be typed again, so it cannot be sent to another server. Deleting schemas is a soft delete.
+
+## ksqlDB
+
+```yaml
+clusters:
+  - name: production
+    ksqldb:
+      url: https://ksqldb:8088
+      bypassMasking: false   # true: admins may run SQL
+```
+
+The ksqlDB page lists streams, tables and persistent queries. ksqlDB reads topics with its own credentials, so KUI's masking cannot hold inside it (a renamed column shows a hidden field); running SQL therefore needs `bypassMasking: true` on the cluster and the admin role. Push queries stop after 10 seconds, 100 rows or 8 MiB and are closed in ksqlDB. See [ksqlDB](docs/wiki/ksqlDB.md).
 
 ## Search syntax
 

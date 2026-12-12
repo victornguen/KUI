@@ -2,11 +2,11 @@
 
 The list shows each group's state, members, topics and total lag, refreshed every 10 seconds.
 
-![Groups](https://raw.githubusercontent.com/victornguen/KUI/main/docs/images/groups.png)
+![Groups](../images/groups.png)
 
-A group page shows committed offsets, end offsets and lag per partition, and the members with their assignments.
+A group page shows its lag over time ([[Metrics]]), committed offsets, end offsets and lag per partition, and the members with their assignments.
 
-![Group](https://raw.githubusercontent.com/victornguen/KUI/main/docs/images/group.png)
+![Group](../images/group.png)
 
 ## Reset offsets
 
@@ -19,6 +19,6 @@ Admins can move a group's offsets for a topic, on all or chosen partitions, to:
 
 Kafka allows this only while the group has no members, so stop its consumers first. Offsets are clamped to what the partition holds.
 
-![Reset offsets](https://raw.githubusercontent.com/victornguen/KUI/main/docs/images/reset-offsets.gif)
+![Reset offsets](../images/reset-offsets.gif)
 
 Deleting a group removes its committed offsets.
