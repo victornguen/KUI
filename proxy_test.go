@@ -58,6 +58,19 @@ func TestProxyAuth(t *testing.T) {
 	handler.ServeHTTP(recorder, r)
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code, "a header the client sent and the proxy appended to")
 
+	login := func(headers map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/auth/login?rd=/clusters/prod", nil)
+		r.RemoteAddr = "10.1.2.3:5555"
+		for name, value := range headers {
+			r.Header.Set(name, value)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, r)
+		return recorder
+	}
+	assert.Equal(t, "/clusters/prod", login(map[string]string{"X-Forwarded-Email": "alice@example.com"}).Header().Get("Location"))
+	assert.Equal(t, http.StatusUnauthorized, login(nil).Code, "no UI page to loop through")
+
 	r = httptest.NewRequest(http.MethodGet, "/auth/logout", nil)
 	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, r)

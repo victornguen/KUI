@@ -167,6 +167,7 @@ func (a *auth) register(mux *http.ServeMux) {
 		mux.HandleFunc("GET /auth/login", a.login)
 		mux.HandleFunc("GET "+a.callbackPath, a.callback)
 	case a.proxy != nil:
+		mux.HandleFunc("GET /auth/login", a.proxyLogin)
 	default:
 		return
 	}

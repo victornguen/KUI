@@ -155,6 +155,7 @@ func main() {
 	configPath := flag.String("config", os.Getenv("KUI_CONFIG"), "path to the YAML config (env KUI_CONFIG)")
 	flag.Parse()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
 	if limit := memoryLimit(os.Getenv("GOMEMLIMIT"), "/sys/fs/cgroup/memory.max"); limit > 0 {
 		debug.SetMemoryLimit(limit)
 		logger.Info("memory limit from the container", slog.Int64("bytes", limit))

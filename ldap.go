@@ -144,7 +144,11 @@ func (l *ldapLogin) authenticate(username, password string, admit func(dn string
 		strings.ReplaceAll(l.config.UserFilter, "{username}", ldap.EscapeFilter(username)),
 		append([]string{l.config.EmailAttribute, l.config.UsernameAttribute}, nameAttributes...), nil,
 	))
-	// No Such Object: some servers answer it for a search that finds nothing.
+	// No Such Object: some servers answer it for a search that finds nothing;
+	// on most it means userBaseDN does not exist, which an operator must see.
+	if ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
+		slog.Warn("ldap: user search found no such object; check userBaseDN", slog.String("userBaseDN", l.config.UserBaseDN))
+	}
 	if ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) || ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) ||
 		(err == nil && len(found.Entries) != 1) {
 		return ldapUser{}, errInvalidLogin
@@ -174,7 +178,11 @@ func (l *ldapLogin) authenticate(username, password string, admit func(dn string
 			l.config.GroupBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, maxUserGroups, int(ldapTimeout.Seconds()), false,
 			filter, []string{l.config.GroupNameAttribute}, nil,
 		))
-		// No Such Object: some servers answer it for a search that finds nothing.
+		// No Such Object: some servers answer it for a search that finds nothing;
+		// on most it means groupBaseDN does not exist, and everyone gets the default role.
+		if ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
+			slog.Warn("ldap: group search found no such object; check groupBaseDN", slog.String("groupBaseDN", l.config.GroupBaseDN))
+		}
 		if err != nil && !ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) && !ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
 			return ldapUser{}, fmt.Errorf("search the groups: %w", err)
 		}

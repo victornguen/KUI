@@ -52,6 +52,16 @@ func newProxy(config ProxyConfig) (*proxyAuth, error) {
 	return result, nil
 }
 
+// proxyLogin is where the UI sends a 401. With the proxy's user it goes back;
+// without, it answers 401 here instead of loading the UI again, which would loop.
+func (a *auth) proxyLogin(w http.ResponseWriter, r *http.Request) {
+	if _, ok := a.session(r); ok {
+		http.Redirect(w, r, safeRedirect(r.URL.Query().Get("rd")), http.StatusFound)
+		return
+	}
+	http.Error(w, "Sign in through the login proxy: this request did not come from a trusted proxy with a user.", http.StatusUnauthorized)
+}
+
 // identity reads the headers of a request from a trusted proxy. The proxy
 // verified the user, so an email in the user header counts for access rules.
 func (p *proxyAuth) identity(r *http.Request) (identity, string, bool) {

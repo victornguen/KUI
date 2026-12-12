@@ -60,7 +60,9 @@ sso:
 
 # LDAP login form (OpenLDAP, Active Directory, FreeIPA, ...), instead of sso.
 # KUI finds the user with the service account, reads their groups, then binds as
-# the user to check the password. Failed logins are throttled per name and address.
+# the user to check the password. Failed logins are throttled per account (5, one
+# back a minute) and per client address (30, one back every 2 s). Behind an ingress
+# every login comes from its address, so that second limit is shared by everyone.
 ldap:
   enabled: false
   url: ""                  # ldaps://ldap.example.com:636, or ldap:// upgraded with StartTLS
