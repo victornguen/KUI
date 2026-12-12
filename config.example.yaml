@@ -11,10 +11,12 @@ clusters:
     connect: # optional: Kafka Connect clusters
       - name: main
         url: http://localhost:28083
-    # optional: streams, tables, queries and statements. Running them needs the
-    # admin role, since ksqlDB reads and writes topics with its own rights.
+    # optional: lists streams, tables and queries
     ksqldb:
       url: http://localhost:28088
+      # Let admins run statements and queries. ksqlDB reads and writes topics
+      # with its own rights: KUI's masking and protected topics do not hold there.
+      bypassMasking: false
 
   - name: production
     brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]

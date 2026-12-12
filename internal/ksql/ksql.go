@@ -23,10 +23,16 @@ type Config struct {
 	Username string            `yaml:"username"`
 	Password string            `yaml:"password"`
 	TLS      *tlsconfig.Config `yaml:"tls"`
+	// BypassMasking lets admins run statements and queries. ksqlDB reads and
+	// writes topics with its own rights, so KUI's masking (fields, Connect
+	// secrets) and protected topics do not hold there: a renamed column or a
+	// CREATE STREAM AS SELECT shows any field. Off: streams, tables and queries are only listed.
+	BypassMasking bool `yaml:"bypassMasking"`
 }
 
 // Client talks to one ksqlDB server.
 type Client struct {
+	bypassMasking            bool
 	base, username, password string
 	http                     *http.Client
 	// stream has no client timeout: push queries end by their context.
@@ -44,8 +50,11 @@ func New(config Config) (*Client, error) {
 	}
 	stream := *httpClient
 	stream.Timeout = 0
-	return &Client{base: strings.TrimRight(config.URL, "/"), username: config.Username, password: config.Password, http: httpClient, stream: &stream}, nil
+	return &Client{bypassMasking: config.BypassMasking, base: strings.TrimRight(config.URL, "/"), username: config.Username, password: config.Password, http: httpClient, stream: &stream}, nil
 }
+
+// BypassMasking tells whether statements and queries may run.
+func (c *Client) BypassMasking() bool { return c.bypassMasking }
 
 // HTTPError is an error answer of ksqlDB, or 502 when it is unreachable.
 type HTTPError struct {

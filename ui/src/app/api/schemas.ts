@@ -51,6 +51,7 @@ export const clustersSchema = z.object({
       schemaRegistry: z.boolean().default(false),
       connect: z.boolean().default(false),
       ksqldb: z.boolean().default(false),
+      ksqlStatements: z.boolean().default(false),
     })
   ),
 });

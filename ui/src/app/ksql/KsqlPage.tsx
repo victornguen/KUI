@@ -76,10 +76,11 @@ function StatementAnswers({ answers }: { answers: KsqlStatementAnswer[] }) {
 }
 
 export function KsqlPage() {
-  const { cluster, can } = useCluster();
+  const { cluster, can, info } = useCluster();
   const { message } = App.useApp();
   const queryClient = useQueryClient();
-  const isAdmin = can('admin');
+  // ksqlDB skips KUI's masking, so running needs the cluster's opt-in and admin.
+  const isAdmin = can('admin') && (info?.ksqlStatements ?? false);
   const [sql, setSql] = useState('SHOW STREAMS;');
   const [earliest, setEarliest] = useState(true);
   const overview = useQuery({ queryKey: ['ksql', cluster], queryFn: () => fetchKsql(cluster) });
@@ -162,7 +163,8 @@ export function KsqlPage() {
                 <Typography.Text>Read from the beginning</Typography.Text>
               </Space>
               <Typography.Text type="secondary">
-                SELECT shows up to 100 rows; push queries stop after 10 seconds. Rows are masked like messages.
+                SELECT shows up to 100 rows; push queries stop after 10 seconds. ksqlDB skips KUI&apos;s masking: only
+                columns named like masked fields are hidden.
               </Typography.Text>
             </Space>
             {run.isError && <Alert type="error" showIcon message={run.error.message} />}
@@ -174,7 +176,12 @@ export function KsqlPage() {
         <Alert
           type="info"
           showIcon
-          message="Running statements and queries needs the admin role: ksqlDB reads and writes topics with its own rights."
+          message={
+            info?.ksqlStatements
+              ? 'Running statements and queries needs the admin role.'
+              : 'Running statements and queries is off on this cluster.'
+          }
+          description="ksqlDB reads and writes topics with its own rights, so KUI's masking and protected topics do not hold there. An operator can allow it for admins with ksqldb.bypassMasking."
         />
       )}
       {overview.isError && <Alert type="error" showIcon message={overview.error.message} />}

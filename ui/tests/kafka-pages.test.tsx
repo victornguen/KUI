@@ -20,7 +20,7 @@ vi.mock('@/shared/ui/CodeEditor', () => ({
 
 const CLUSTERS = {
   items: [
-    { name: 'local', role: 'admin', schemaRegistry: true, connect: true, ksqldb: true },
+    { name: 'local', role: 'admin', schemaRegistry: true, connect: true, ksqldb: true, ksqlStatements: true },
     { name: 'prod', role: 'viewer' },
   ],
 };
@@ -263,6 +263,16 @@ describe('Kafka pages', { timeout: 30000 }, () => {
       properties: { 'auto.offset.reset': 'earliest' },
     });
     expect(screen.getByRole('tab', { name: 'Queries (1)' })).toBeInTheDocument();
+  });
+
+  it('only lists ksqlDB objects when the cluster does not allow statements', async () => {
+    results['/api/v1/clusters'] = { items: [{ name: 'local', role: 'admin', ksqldb: true, ksqlStatements: false }] };
+    renderAt('/clusters/local/ksql');
+
+    expect(await screen.findByText('Running statements and queries is off on this cluster.')).toBeInTheDocument();
+    expect(await screen.findByText('ORDERS_STREAM')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Query' })).not.toBeInTheDocument();
   });
 
   it('lists topics with the approximate message count', async () => {

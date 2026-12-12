@@ -157,8 +157,10 @@ type item struct {
 	SchemaRegistry bool `json:"schemaRegistry"`
 	// Connect tells whether Kafka Connect clusters are configured.
 	Connect bool `json:"connect"`
-	// KsqlDB tells whether the ksqlDB page is available.
-	KsqlDB bool `json:"ksqldb"`
+	// KsqlDB tells whether the ksqlDB page is available; KsqlStatements
+	// whether admins may run statements and queries there.
+	KsqlDB         bool `json:"ksqldb"`
+	KsqlStatements bool `json:"ksqlStatements"`
 }
 
 func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
@@ -166,8 +168,11 @@ func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
 	for _, name := range a.clusters.Names() {
 		_, registryErr := a.clusters.Registry(name)
 		connects, _ := a.clusters.Connects(name)
-		_, ksqlErr := a.clusters.Ksql(name)
-		items = append(items, item{Name: name, Role: a.role(r, name).String(), SchemaRegistry: registryErr == nil, Connect: len(connects) > 0, KsqlDB: ksqlErr == nil})
+		ksqlClient, ksqlErr := a.clusters.Ksql(name)
+		items = append(items, item{
+			Name: name, Role: a.role(r, name).String(), SchemaRegistry: registryErr == nil, Connect: len(connects) > 0,
+			KsqlDB: ksqlErr == nil, KsqlStatements: ksqlErr == nil && ksqlClient.BypassMasking(),
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

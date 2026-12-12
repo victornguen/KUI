@@ -70,7 +70,7 @@ func loadConfig(path string) (Config, error) {
 			cluster.Connect = []connect.Config{{Name: "connect", URL: url}}
 		}
 		if url := os.Getenv("KUI_KSQLDB_URL"); url != "" {
-			cluster.KsqlDB = &ksql.Config{URL: url}
+			cluster.KsqlDB = &ksql.Config{URL: url, BypassMasking: os.Getenv("KUI_KSQLDB_BYPASS_MASKING") == "true"}
 		}
 		config.Clusters = append(config.Clusters, cluster)
 	}

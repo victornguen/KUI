@@ -9,8 +9,9 @@ import (
 )
 
 // ksqlDB runs with its own credentials: statements and queries skip KUI's
-// protected topics and roles below admin, so both need admin. Query rows are
-// masked by column name and inside structs.
+// masking and protected topics. They need ksqldb.bypassMasking on the cluster
+// and the admin role. Columns named like masked fields are still hidden, as a
+// courtesy: renamed or computed columns are not.
 func (a *api) registerKsql(mux *http.ServeMux) {
 	base := "/api/v1/clusters/{cluster}/ksql"
 	mux.HandleFunc("GET "+base, a.ksqlOverview)
@@ -53,6 +54,17 @@ type ksqlRequest struct {
 	Limit      int               `json:"limit"`
 }
 
+// ksqlRunner is the client when statements and queries are allowed.
+func (a *api) ksqlRunner(w http.ResponseWriter, r *http.Request) (*ksql.Client, bool) {
+	client, ok := a.ksqlClient(w, r)
+	if ok && !client.BypassMasking() {
+		writeError(w, http.StatusForbidden, "running ksqlDB statements is off on this cluster: ksqlDB skips KUI's masking, "+
+			"so an operator must allow it with ksqldb.bypassMasking")
+		return nil, false
+	}
+	return client, ok
+}
+
 func (a *api) ksqlStatements(w http.ResponseWriter, r *http.Request) {
 	var body ksqlRequest
 	if err := decodeJSON(w, r, &body); err != nil {
@@ -63,7 +75,7 @@ func (a *api) ksqlStatements(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "ksql is required")
 		return
 	}
-	client, ok := a.ksqlClient(w, r)
+	client, ok := a.ksqlRunner(w, r)
 	if !ok {
 		return
 	}
@@ -92,7 +104,7 @@ func (a *api) ksqlQuery(w http.ResponseWriter, r *http.Request) {
 	if body.Limit <= 0 {
 		body.Limit = ksqlDefaultRows
 	}
-	client, ok := a.ksqlClient(w, r)
+	client, ok := a.ksqlRunner(w, r)
 	if !ok {
 		return
 	}

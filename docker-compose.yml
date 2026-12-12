@@ -72,6 +72,8 @@ services:
       KUI_SCHEMA_REGISTRY_URL: http://schema-registry:8081
       KUI_CONNECT_URL: http://connect:8083
       KUI_KSQLDB_URL: http://ksqldb:8088
+      # Admins may run ksqlDB statements, which skip KUI's masking: local try-out only.
+      KUI_KSQLDB_BYPASS_MASKING: "true"
       KUI_CONFIG: /etc/kui/kui.yaml
       # Everyone may change everything: fine for a local try-out only.
       KUI_DEFAULT_ROLE: admin
