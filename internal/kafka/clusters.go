@@ -307,7 +307,12 @@ func (c *cluster) scan(ctx context.Context, topic string, spans map[int32]Span, 
 	if len(spans) == 0 {
 		return true, nil
 	}
-
+	select {
+	case readSlots <- struct{}{}:
+		defer func() { <-readSlots }()
+	case <-ctx.Done():
+		return false, nil
+	}
 	offsets := make(map[int32]kgo.Offset, len(spans))
 	stops := make(map[int32]int64, len(spans))
 	for id, span := range spans {
@@ -493,6 +498,11 @@ var ErrBusy = errors.New("kafka: too many searches are running, try again in a m
 // stop at their limit, so they do not wait here.
 // ponytail: global, not per user; one person can take all 4 for up to 15 s.
 var searchSlots = make(chan struct{}, 4)
+
+// readSlots bounds every group-less read (pages, searches, single messages,
+// copies): each holds a fetch buffer of up to 4 MiB plus decompressed batches.
+// Searches hold at most 4, so pages keep 12.
+var readSlots = make(chan struct{}, 16)
 
 func searchSlot(ctx context.Context) (func(), error) {
 	wait := time.NewTimer(5 * time.Second)
