@@ -20,7 +20,7 @@ vi.mock('@/shared/ui/CodeEditor', () => ({
 
 const CLUSTERS = {
   items: [
-    { name: 'local', role: 'admin', schemaRegistry: true, connect: true },
+    { name: 'local', role: 'admin', schemaRegistry: true, connect: true, ksqldb: true },
     { name: 'prod', role: 'viewer' },
   ],
 };
@@ -167,6 +167,11 @@ const results: Record<string, unknown> = {
     underReplicated: 0,
     offline: 0,
   },
+  '/api/v1/clusters/local/ksql': {
+    streams: [{ name: 'ORDERS_STREAM', topic: 'orders', keyFormat: 'KAFKA', valueFormat: 'JSON', isWindowed: false }],
+    tables: [],
+    queries: [{ id: 'CSAS_BIG_1', queryString: 'CREATE STREAM BIG AS SELECT ...', sinks: ['BIG'], state: 'RUNNING' }],
+  },
   '/api/v1/clusters/local/metrics': {
     enabled: true,
     intervalSeconds: 30,
@@ -184,6 +189,18 @@ function renderAt(path: string) {
     'fetch',
     fetchMock.mockImplementation((input, init) => {
       const url = typeof input === 'string' ? input : '';
+      if (init?.method === 'POST' && url.endsWith('/ksql/query')) {
+        const rows = {
+          queryId: 'q',
+          columns: ['ID', 'PASSWORD'],
+          types: ['INTEGER', 'STRING'],
+          rows: [[7, '***']],
+          complete: false,
+          stopped: 'rows',
+          masked: true,
+        };
+        return Promise.resolve(new Response(JSON.stringify(rows), { status: 200 }));
+      }
       if (init?.method === 'POST' && url.includes('/schemas/')) {
         const created = { name: decodeURIComponent(url.split('/schemas/')[1] ?? ''), version: 1, id: 8 };
         return Promise.resolve(new Response(JSON.stringify(created), { status: 201 }));
@@ -230,6 +247,22 @@ describe('Kafka pages', { timeout: 30000 }, () => {
     expect(screen.getByRole('link', { name: 'billing' })).toBeInTheDocument();
     expect(screen.getByText('35')).toBeInTheDocument();
     expect(screen.getAllByText('2/s').length).toBeGreaterThan(0);
+  });
+
+  it('lists ksqlDB streams and runs a query from a stream', async () => {
+    const fetchMock = renderAt('/clusters/local/ksql');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Query' }));
+
+    expect(await screen.findByText('Stopped at the row limit')).toBeInTheDocument();
+    expect(screen.getByText('Masked')).toBeInTheDocument();
+    expect(screen.getByText('***')).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([input]) => typeof input === 'string' && input.endsWith('/ksql/query'));
+    expect(JSON.parse(call?.[1]?.body as string)).toMatchObject({
+      sql: 'SELECT * FROM ORDERS_STREAM EMIT CHANGES LIMIT 20;',
+      properties: { 'auto.offset.reset': 'earliest' },
+    });
+    expect(screen.getByRole('tab', { name: 'Queries (1)' })).toBeInTheDocument();
   });
 
   it('lists topics with the approximate message count', async () => {

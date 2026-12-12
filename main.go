@@ -22,6 +22,7 @@ import (
 
 	"github.com/victornguen/KUI/internal/connect"
 	"github.com/victornguen/KUI/internal/kafka"
+	"github.com/victornguen/KUI/internal/ksql"
 	"github.com/victornguen/KUI/internal/schema"
 	"github.com/victornguen/KUI/internal/serde"
 )
@@ -67,6 +68,9 @@ func loadConfig(path string) (Config, error) {
 		}
 		if url := os.Getenv("KUI_CONNECT_URL"); url != "" {
 			cluster.Connect = []connect.Config{{Name: "connect", URL: url}}
+		}
+		if url := os.Getenv("KUI_KSQLDB_URL"); url != "" {
+			cluster.KsqlDB = &ksql.Config{URL: url}
 		}
 		config.Clusters = append(config.Clusters, cluster)
 	}

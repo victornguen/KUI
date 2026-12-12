@@ -39,6 +39,7 @@ func (a *api) register(mux *http.ServeMux) {
 	a.registerAdmin(mux)
 	a.registerSchemas(mux)
 	a.registerConnect(mux)
+	a.registerKsql(mux)
 	a.registerSecurity(mux)
 }
 
@@ -64,7 +65,7 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &upstream):
 		status = upstream.HTTPStatus()
-	case errors.Is(err, kafka.ErrNotFound), errors.Is(err, kafka.ErrNoRegistry), errors.Is(err, kerr.UnknownTopicOrPartition), errors.Is(err, kerr.GroupIDNotFound),
+	case errors.Is(err, kafka.ErrNotFound), errors.Is(err, kafka.ErrNoRegistry), errors.Is(err, kafka.ErrNoKsql), errors.Is(err, kerr.UnknownTopicOrPartition), errors.Is(err, kerr.GroupIDNotFound),
 		errors.Is(err, kerr.ResourceNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, kafka.ErrProtected), errors.Is(err, kerr.TopicAuthorizationFailed), errors.Is(err, kerr.GroupAuthorizationFailed),
@@ -156,6 +157,8 @@ type item struct {
 	SchemaRegistry bool `json:"schemaRegistry"`
 	// Connect tells whether Kafka Connect clusters are configured.
 	Connect bool `json:"connect"`
+	// KsqlDB tells whether the ksqlDB page is available.
+	KsqlDB bool `json:"ksqldb"`
 }
 
 func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +166,8 @@ func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
 	for _, name := range a.clusters.Names() {
 		_, registryErr := a.clusters.Registry(name)
 		connects, _ := a.clusters.Connects(name)
-		items = append(items, item{Name: name, Role: a.role(r, name).String(), SchemaRegistry: registryErr == nil, Connect: len(connects) > 0})
+		_, ksqlErr := a.clusters.Ksql(name)
+		items = append(items, item{Name: name, Role: a.role(r, name).String(), SchemaRegistry: registryErr == nil, Connect: len(connects) > 0, KsqlDB: ksqlErr == nil})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

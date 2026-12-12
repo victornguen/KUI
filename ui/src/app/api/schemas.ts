@@ -50,6 +50,7 @@ export const clustersSchema = z.object({
       role: roleSchema,
       schemaRegistry: z.boolean().default(false),
       connect: z.boolean().default(false),
+      ksqldb: z.boolean().default(false),
     })
   ),
 });
@@ -257,3 +258,51 @@ export const metricsSchema = z.object({
   topicRates: z.record(z.string(), z.number()).default({}),
 });
 export type Metrics = z.infer<typeof metricsSchema>;
+
+const ksqlSourceSchema = z.object({
+  name: z.string(),
+  topic: z.string(),
+  keyFormat: z.string(),
+  valueFormat: z.string(),
+  isWindowed: z.boolean().default(false),
+});
+export type KsqlSource = z.infer<typeof ksqlSourceSchema>;
+
+const ksqlQuerySchema = z.object({
+  id: z.string(),
+  queryString: z.string(),
+  sinks: z.array(z.string()).nullable().default([]),
+  state: z.string().default(''),
+});
+export type KsqlQuery = z.infer<typeof ksqlQuerySchema>;
+
+/** Streams, tables and persistent queries of the ksqlDB server. */
+export const ksqlOverviewSchema = z.object({
+  streams: z.array(ksqlSourceSchema),
+  tables: z.array(ksqlSourceSchema),
+  queries: z.array(ksqlQuerySchema),
+});
+
+/** Rows of a SELECT; stopped tells which cap ended a push query. */
+export const ksqlResultSchema = z.object({
+  queryId: z.string().default(''),
+  columns: z.array(z.string()),
+  types: z.array(z.string()),
+  rows: z.array(z.array(z.unknown())),
+  complete: z.boolean(),
+  stopped: z.enum(['rows', 'size', 'time']).optional(),
+  masked: z.boolean().optional(),
+});
+export type KsqlResult = z.infer<typeof ksqlResultSchema>;
+
+/** ksqlDB's answer to statements: one entry per statement. */
+export const ksqlStatementsSchema = z.array(
+  z
+    .object({
+      '@type': z.string(),
+      statementText: z.string().optional(),
+      commandStatus: z.object({ status: z.string(), message: z.string() }).partial().optional(),
+    })
+    .loose()
+);
+export type KsqlStatementAnswer = z.infer<typeof ksqlStatementsSchema>[number];

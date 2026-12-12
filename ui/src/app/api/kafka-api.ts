@@ -13,6 +13,9 @@ import {
   groupSchema,
   groupsSchema,
   kafkaMessagesSchema,
+  ksqlOverviewSchema,
+  ksqlResultSchema,
+  ksqlStatementsSchema,
   meSchema,
   metricsSchema,
   overviewSchema,
@@ -261,4 +264,24 @@ export function fetchMetrics(cluster: string, only: { topic?: string; group?: st
   if (only.group) params.set('group', only.group);
   const query = params.toString();
   return apiRequest(`${clusterPath(cluster)}/metrics${query ? `?${query}` : ''}`, metricsSchema);
+}
+
+export function fetchKsql(cluster: string) {
+  return apiRequest(`${clusterPath(cluster)}/ksql`, ksqlOverviewSchema);
+}
+
+/** CREATE, DROP, INSERT, TERMINATE, SHOW and other statements. */
+export function runKsqlStatements(cluster: string, ksql: string, properties: Record<string, string>) {
+  return apiRequest(`${clusterPath(cluster)}/ksql/statements`, ksqlStatementsSchema, {
+    method: 'POST',
+    body: { ksql, properties },
+  });
+}
+
+/** A SELECT; push queries stop after the row limit or 10 seconds. */
+export function runKsqlQuery(cluster: string, sql: string, properties: Record<string, string>, limit: number) {
+  return apiRequest(`${clusterPath(cluster)}/ksql/query`, ksqlResultSchema, {
+    method: 'POST',
+    body: { sql, properties, limit },
+  });
 }

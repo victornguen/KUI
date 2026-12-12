@@ -85,6 +85,37 @@ func (m *Masker) Apply(record Record) Record {
 	return record
 }
 
+// MaskRow masks a ksqlDB result row, a JSON array: columns named like a
+// masked field are hidden whole, structs and maps inside are masked like JSON.
+func (m *Masker) MaskRow(columns []string, row []byte) ([]byte, bool) {
+	if !m.HasFields() {
+		return row, false
+	}
+	var values []json.RawMessage
+	if json.Unmarshal(row, &values) != nil {
+		return row, false
+	}
+	changed := false
+	for index, value := range values {
+		masked := value
+		if index < len(columns) && matchesAny(m.fields, columns[index]) && string(value) != "null" {
+			masked = json.RawMessage(`"` + MaskedValue + `"`)
+		} else {
+			masked = m.maskJSON(value)
+		}
+		changed = changed || !bytes.Equal(masked, value)
+		values[index] = masked
+	}
+	if !changed {
+		return row, false
+	}
+	out, err := json.Marshal(values)
+	if err != nil {
+		return row, false
+	}
+	return out, true
+}
+
 // maskJSON replaces the values of matching fields with "***", keeping the
 // order of keys. Anything that is not JSON is returned as is; so is JSON
 // without matching fields, with its original formatting.

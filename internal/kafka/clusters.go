@@ -22,6 +22,7 @@ import (
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 
 	"github.com/victornguen/KUI/internal/connect"
+	"github.com/victornguen/KUI/internal/ksql"
 	"github.com/victornguen/KUI/internal/schema"
 	"github.com/victornguen/KUI/internal/serde"
 	"github.com/victornguen/KUI/internal/tlsconfig"
@@ -48,6 +49,8 @@ type ClusterConfig struct {
 	SchemaRegistry *schema.Config `yaml:"schemaRegistry"`
 	// Connect lists the Kafka Connect clusters that work with this cluster.
 	Connect []connect.Config `yaml:"connect"`
+	// KsqlDB enables the ksqlDB page: streams, tables, queries and statements.
+	KsqlDB *ksql.Config `yaml:"ksqldb"`
 	// ProtectedTopics are glob patterns of more topics nobody may change here,
 	// e.g. a Schema Registry kafkastore.topic with a custom name.
 	ProtectedTopics []string `yaml:"protectedTopics"`
@@ -70,6 +73,7 @@ type cluster struct {
 	readOnly bool
 	registry *schema.Registry
 	connects []*connect.Client
+	ksql     *ksql.Client
 	// protectedTopics are glob patterns from the config.
 	protectedTopics []string
 	serdes          *serde.Set
@@ -120,6 +124,10 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 			}
 			connects = append(connects, connectClient)
 		}
+		var ksqlClient *ksql.Client
+		if err == nil && config.KsqlDB != nil {
+			ksqlClient, err = ksql.New(*config.KsqlDB)
+		}
 		var client *kgo.Client
 		if err == nil {
 			client, err = kgo.NewClient(options...)
@@ -129,7 +137,7 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 			return nil, fmt.Errorf("kafka cluster %q: %w", config.Name, err)
 		}
 		result.names = append(result.names, config.Name)
-		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, connects: connects, protectedTopics: config.ProtectedTopics, serdes: serdes, options: options, client: client, admin: kadm.NewClient(client)}
+		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, connects: connects, ksql: ksqlClient, protectedTopics: config.ProtectedTopics, serdes: serdes, options: options, client: client, admin: kadm.NewClient(client)}
 	}
 	return result, nil
 }
@@ -529,6 +537,26 @@ func (c *Clusters) Registry(name string) (*schema.Registry, error) {
 		return nil, ErrNoRegistry
 	}
 	return cluster.registry, nil
+}
+
+// MaskRow masks a ksqlDB result row with the masking rules.
+func (c *Clusters) MaskRow(columns []string, row []byte) ([]byte, bool) {
+	return c.masker.MaskRow(columns, row)
+}
+
+// ErrNoKsql: the cluster has no ksqlDB server configured.
+var ErrNoKsql = errors.New("kafka: this cluster has no ksqlDB server configured")
+
+// Ksql returns the cluster's ksqlDB client.
+func (c *Clusters) Ksql(name string) (*ksql.Client, error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return nil, err
+	}
+	if cluster.ksql == nil {
+		return nil, ErrNoKsql
+	}
+	return cluster.ksql, nil
 }
 
 // Connects returns the cluster's Kafka Connect clusters.

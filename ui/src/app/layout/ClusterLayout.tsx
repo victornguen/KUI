@@ -1,6 +1,7 @@
 import {
   ApartmentOutlined,
   ClusterOutlined,
+  CodeOutlined,
   DatabaseOutlined,
   ApiOutlined,
   FileTextOutlined,
@@ -19,6 +20,7 @@ const SECTIONS = [
   { key: 'groups', label: 'Consumer groups', icon: <TeamOutlined /> },
   { key: 'schemas', label: 'Schemas', icon: <FileTextOutlined />, needs: 'schemaRegistry' },
   { key: 'connect', label: 'Kafka Connect', icon: <ApiOutlined />, needs: 'connect' },
+  { key: 'ksql', label: 'ksqlDB', icon: <CodeOutlined />, needs: 'ksqldb' },
   { key: 'security', label: 'Security', icon: <SafetyOutlined /> },
 ] as const;
 

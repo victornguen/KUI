@@ -1,5 +1,5 @@
-# Local try-out: a single-node Kafka, a Schema Registry, a Kafka Connect worker
-# and KUI on http://localhost:8080
+# Local try-out: a single-node Kafka, a Schema Registry, a Kafka Connect worker,
+# a ksqlDB server and KUI on http://localhost:8080
 #   docker compose up --build
 #   ./compose/seed.sh        # optional demo data
 services:
@@ -45,6 +45,22 @@ services:
     depends_on:
       - kafka
 
+  ksqldb:
+    image: confluentinc/cp-ksqldb-server:7.9.1
+    ports:
+      - "28088:8088"
+    environment:
+      KSQL_LISTENERS: http://0.0.0.0:8088
+      KSQL_BOOTSTRAP_SERVERS: kafka:9092
+      KSQL_KSQL_SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      KSQL_KSQL_SERVICE_ID: kui_demo_
+      KSQL_KSQL_INTERNAL_TOPIC_REPLICAS: 1
+      KSQL_KSQL_LOGGING_PROCESSING_TOPIC_REPLICATION_FACTOR: 1
+      KSQL_KSQL_STREAMS_REPLICATION_FACTOR: 1
+    depends_on:
+      - kafka
+      - schema-registry
+
   kui:
     build: .
     ports:
@@ -55,6 +71,7 @@ services:
       KUI_CLUSTER_NAME: local
       KUI_SCHEMA_REGISTRY_URL: http://schema-registry:8081
       KUI_CONNECT_URL: http://connect:8083
+      KUI_KSQLDB_URL: http://ksqldb:8088
       KUI_CONFIG: /etc/kui/kui.yaml
       # Everyone may change everything: fine for a local try-out only.
       KUI_DEFAULT_ROLE: admin
@@ -64,3 +81,4 @@ services:
       - kafka
       - schema-registry
       - connect
+      - ksqldb
