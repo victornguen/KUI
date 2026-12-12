@@ -98,10 +98,16 @@ type topicItem struct {
 	ReplicationFactor int             `json:"replicationFactor"`
 	UnderReplicated   int             `json:"underReplicated"`
 	Size              int64           `json:"size"`
+	// KeyFormat and ValueFormat are the configured serdes of the topic.
+	KeyFormat   *kafka.TopicFormat `json:"keyFormat,omitempty"`
+	ValueFormat *kafka.TopicFormat `json:"valueFormat,omitempty"`
 }
 
 func toTopicItem(topic kafka.Topic) topicItem {
-	result := topicItem{Name: topic.Name, Internal: topic.Internal, Partitions: make([]partitionItem, 0, len(topic.Partitions)), Size: topic.Size}
+	result := topicItem{
+		Name: topic.Name, Internal: topic.Internal, Partitions: make([]partitionItem, 0, len(topic.Partitions)), Size: topic.Size,
+		KeyFormat: topic.KeyFormat, ValueFormat: topic.ValueFormat,
+	}
 	for _, partition := range topic.Partitions {
 		result.Partitions = append(result.Partitions, partitionItem{
 			ID: partition.ID, Low: partition.Low, High: partition.High, Leader: partition.Leader,

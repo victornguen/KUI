@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/victornguen/KUI/internal/schema"
+	"github.com/victornguen/KUI/internal/serde"
 )
 
 func TestPrepareWithholdsUndecodedSchemaData(t *testing.T) {
@@ -63,5 +64,36 @@ func TestProtectedTopicsMaskSecrets(t *testing.T) {
 	}
 	if plain := clusters.prepare(context.Background(), &cluster{}, "orders", Record{Value: value}); string(plain.Value) != string(value) {
 		t.Fatalf("ordinary topic masked: %s", plain.Value)
+	}
+}
+
+func TestPrepareWithSerdes(t *testing.T) {
+	serdes, err := serde.New([]serde.Config{{Topics: []string{"metrics"}, Key: &serde.Format{Type: "int64"}, Value: &serde.Format{Type: "msgpack"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	masker, err := NewMasker(MaskingConfig{Fields: []string{"password"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusters := &Clusters{masker: masker}
+	c := &cluster{serdes: serdes}
+	_, valueFormat := serdes.For("metrics")
+	value, _ := valueFormat.Encode([]byte(`{"cpu":0.5,"password":"p"}`))
+	got := clusters.prepare(context.Background(), c, "metrics", Record{Key: []byte{0, 0, 0, 0, 0, 0, 0, 7}, Value: value})
+	if string(got.Key) != "7" || got.KeyFormat.Name != "int64" || got.ValueFormat.Name != "msgpack" {
+		t.Fatalf("decoded %q %+v %+v", got.Key, got.KeyFormat, got.ValueFormat)
+	}
+	if string(got.Value) != `{"cpu":0.5,"password":"***"}` || !got.Masked {
+		t.Fatalf("value = %s masked=%v", got.Value, got.Masked)
+	}
+	// Data that does not decode is withheld while masking fields.
+	bad := clusters.prepare(context.Background(), c, "metrics", Record{Key: []byte{1}, Value: []byte{0xc1}})
+	if bad.KeyFormat.Error == "" || string(bad.Value) != Withheld || !bad.Masked {
+		t.Fatalf("bad: %+v %q", bad.KeyFormat, bad.Value)
+	}
+	// Other topics are untouched.
+	if other := clusters.prepare(context.Background(), c, "orders", Record{Value: []byte("x")}); other.ValueFormat != nil {
+		t.Fatal("orders decoded")
 	}
 }

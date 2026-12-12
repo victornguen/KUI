@@ -54,11 +54,11 @@ services:
       KUI_CLUSTER_NAME: local
       KUI_SCHEMA_REGISTRY_URL: http://schema-registry:8081
       KUI_CONNECT_URL: http://connect:8083
-      KUI_CONFIG: /etc/kui/config.yaml
+      KUI_CONFIG: /etc/kui/kui.yaml
       # Everyone may change everything: fine for a local try-out only.
       KUI_DEFAULT_ROLE: admin
     volumes:
-      - ./compose/kui.yaml:/etc/kui/config.yaml:ro
+      - ./compose:/etc/kui:ro
     depends_on:
       - kafka
       - schema-registry

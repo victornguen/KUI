@@ -35,6 +35,8 @@ topic payments 2
 topic customers-avro 2
 topic shipments-proto 1
 topic orders-dlq 1
+topic telemetry 2
+topic sensor-stats 1
 
 if empty orders; then
 echo "producing JSON messages..."
@@ -53,6 +55,23 @@ for i in $(seq 1 30); do
     -d "{\"key\":\"payment-$i\",\"value\":\"{\\\"order\\\":$((1000 + i)),\\\"method\\\":\\\"card\\\",\\\"card\\\":{\\\"number\\\":\\\"4111 1111 1111 $(printf %04d "$i")\\\",\\\"holder\\\":\\\"Demo User\\\"}}\",\"headers\":[{\"key\":\"source\",\"value\":\"payments-gateway\"}]}"
 done
 
+fi
+
+if empty telemetry; then
+echo "producing Protobuf (from a .proto file) and MessagePack messages..."
+# KUI encodes them with the formats set in compose/kui.yaml (serdes).
+devices=(boiler-1 boiler-2 chiller-1 pump-7)
+for i in $(seq 1 24); do
+  device=${devices[$((i % 4))]}
+  curl -s -o /dev/null -X POST -H "$JSON" "$API/topics/telemetry/messages" -d "$(printf \
+    '{"key":"%08d-0000-4000-8000-%012d","keySerde":true,"valueSerde":true,"value":"{\\"device\\":\\"%s\\",\\"temperature_c\\":%d.%d,\\"battery_pct\\":%d,\\"at\\":\\"2026-06-01T10:%02d:00Z\\",\\"labels\\":{\\"site\\":\\"plant-%d\\"}}"}' \
+    "$i" "$i" "$device" "$((40 + i % 30))" "$((i % 10))" "$((100 - i * 3))" "$i" "$((i % 2 + 1))")"
+done
+for i in $(seq 1 12); do
+  curl -s -o /dev/null -X POST -H "$JSON" "$API/topics/sensor-stats/messages" -d "$(printf \
+    '{"key":"%d","keySerde":true,"valueSerde":true,"value":"{\\"sensor\\":%d,\\"min\\":%d,\\"max\\":%d,\\"ok\\":true}"}' \
+    "$i" "$i" "$((i * 2))" "$((i * 5))")"
+done
 fi
 
 wait_for http://localhost:28081/subjects "Schema Registry"

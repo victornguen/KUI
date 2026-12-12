@@ -1,0 +1,14 @@
+// Demo format for the telemetry topic: KUI reads it from this file, no
+// Schema Registry involved (see serdes in kui.yaml).
+syntax = "proto3";
+package demo;
+
+import "google/protobuf/timestamp.proto";
+
+message Reading {
+  string device = 1;
+  double temperature_c = 2;
+  int32 battery_pct = 3;
+  google.protobuf.Timestamp at = 4;
+  map<string, string> labels = 5;
+}

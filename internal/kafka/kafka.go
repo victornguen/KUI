@@ -129,6 +129,21 @@ type Topic struct {
 	Partitions []Partition
 	// Size is the bytes of all partitions (largest replica each), -1 if unknown.
 	Size int64
+	// KeyFormat and ValueFormat are set by the serdes config.
+	KeyFormat, ValueFormat *TopicFormat
+}
+
+// TopicFormat is a configured key or value format of a topic.
+type TopicFormat struct {
+	Name      string `json:"name"`
+	Encodable bool   `json:"encodable"`
+}
+
+// Format tells which configured format decoded a key or value.
+type Format struct {
+	Name string
+	// Error: the data did not decode; it is left as it was.
+	Error string
 }
 
 // Header is a record header.
@@ -151,6 +166,8 @@ type Record struct {
 	// the Schema Registry wire format; Key and Value then hold JSON.
 	KeySchema   *schema.Decoded
 	ValueSchema *schema.Decoded
+	// KeyFormat and ValueFormat are set when a configured serde decoded them.
+	KeyFormat, ValueFormat *Format
 	// Masked: masking changed or withheld the key or value.
 	Masked bool
 }

@@ -7,7 +7,7 @@ import type { EditorMode } from '@/shared/ui/CodeEditor';
 import { LazyCodeEditor } from '@/shared/ui/LazyCodeEditor';
 
 import { fetchSubject, fetchSubjects, produceMessage, type ProduceRequest, type SchemaChoice } from '../api/kafka-api';
-import type { Subject, Topic } from '../api/schemas';
+import type { Subject, Topic, TopicFormat } from '../api/schemas';
 import { useCluster } from '../cluster/useCluster';
 
 const MODES: { value: EditorMode; label: string }[] = [
@@ -41,8 +41,21 @@ interface ProduceValues {
 
 type Part = 'key' | 'value';
 
+/** The picker value for "the format configured for the topic". */
+const TOPIC_FORMAT = '@topic-format';
+
 /** Picks the schema a key or value is encoded with, and the Protobuf message. */
-function SchemaPicker({ cluster, part, subjects }: { cluster: string; part: Part; subjects: Subject[] }) {
+function SchemaPicker({
+  cluster,
+  part,
+  subjects,
+  format,
+}: {
+  cluster: string;
+  part: Part;
+  subjects: Subject[];
+  format: TopicFormat | undefined;
+}) {
   const form = Form.useFormInstance<ProduceValues>();
   const subject = Form.useWatch<string | undefined>(`${part}Subject`, form);
   const info = subjects.find((item) => item.name === subject);
@@ -62,6 +75,7 @@ function SchemaPicker({ cluster, part, subjects }: { cluster: string; part: Part
           style={{ width: 300 }}
           options={[
             { value: '', label: 'No schema: send as text' },
+            ...(format?.encodable ? [{ value: TOPIC_FORMAT, label: `Topic format: ${format.name}` }] : []),
             ...subjects.map((item) => ({ value: item.name, label: `${item.name} · ${item.type}` })),
           ]}
         />
@@ -83,12 +97,14 @@ function SchemaPicker({ cluster, part, subjects }: { cluster: string; part: Part
 }
 
 function choice(subject: string | undefined, message: string | undefined): SchemaChoice | undefined {
-  return subject ? { subject, message: message ?? undefined } : undefined;
+  return subject && subject !== TOPIC_FORMAT ? { subject, message: message ?? undefined } : undefined;
 }
 
-/** The TopicNameStrategy subject of the topic, when it exists. */
-function defaultSubject(subjects: Subject[], topic: string, part: Part): string {
-  const name = `${topic}-${part}`;
+/** The topic's own format, else its TopicNameStrategy subject, else none. */
+function defaultSubject(subjects: Subject[], target: Topic | undefined, part: Part): string {
+  const format = part === 'key' ? target?.keyFormat : target?.valueFormat;
+  if (format?.encodable) return TOPIC_FORMAT;
+  const name = `${target?.name ?? ''}-${part}`;
   return subjects.some((item) => item.name === name) ? name : '';
 }
 
@@ -100,6 +116,9 @@ export interface ProduceDraft {
   /** Schemas the key and value were decoded with, to encode them again. */
   keySchema?: SchemaChoice | undefined;
   valueSchema?: SchemaChoice | undefined;
+  /** The key or value was decoded with the topic's configured format. */
+  keySerde?: boolean | undefined;
+  valueSerde?: boolean | undefined;
   /** Shown above the form, e.g. which headers were left out. */
   note?: string | undefined;
 }
@@ -140,16 +159,21 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
     staleTime: 60_000,
   });
   const subjectList = subjects.data ?? [];
+  const targetTopic = topics.find((item) => item.name === target);
   const valueSubject = Form.useWatch<string | undefined>('valueSubject', form);
-  const encoded = Boolean(valueSubject);
+  // Schemas and JSON-like formats take JSON; numbers, UUIDs, hex take text.
+  const jsonFormat = /^(protobuf|avro|msgpack|cbor)/.test(targetTopic?.valueFormat?.name ?? '');
+  const encoded = Boolean(valueSubject) && (valueSubject !== TOPIC_FORMAT || jsonFormat);
   // A new message starts with the topic's own subjects once they are known.
+  const initialTopic = topics.find((item) => item.name === topic);
   useEffect(() => {
-    if (draft || !subjects.data) return;
+    if (draft) return;
+    const known = subjects.data ?? [];
     if (!form.isFieldTouched('keySubject'))
-      form.setFieldValue('keySubject', defaultSubject(subjects.data, topic, 'key'));
+      form.setFieldValue('keySubject', defaultSubject(known, initialTopic, 'key'));
     if (!form.isFieldTouched('valueSubject'))
-      form.setFieldValue('valueSubject', defaultSubject(subjects.data, topic, 'value'));
-  }, [draft, form, subjects.data, topic]);
+      form.setFieldValue('valueSubject', defaultSubject(known, initialTopic, 'value'));
+  }, [draft, form, subjects.data, initialTopic]);
   const produce = useMutation({
     mutationFn: ({ topic: to, ...request }: ProduceRequest & { topic: string }) => produceMessage(cluster, to, request),
     onSuccess: (result, request) => {
@@ -191,9 +215,9 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
           value: pretty(draft?.value),
           tombstone: draft?.value === null,
           headers: draft?.headers,
-          keySubject: draft?.keySchema?.subject ?? '',
+          keySubject: draft?.keySerde ? TOPIC_FORMAT : (draft?.keySchema?.subject ?? ''),
           keyMessage: draft?.keySchema?.message,
-          valueSubject: draft?.valueSchema?.subject ?? '',
+          valueSubject: draft?.valueSerde ? TOPIC_FORMAT : (draft?.valueSchema?.subject ?? ''),
           valueMessage: draft?.valueSchema?.message,
         }}
         onFinish={(values) => {
@@ -205,6 +229,8 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
             headers: (values.headers ?? []).map((header) => ({ key: header.key, value: header.value ?? '' })),
             keySchema: values.key?.length ? choice(values.keySubject, values.keyMessage) : undefined,
             valueSchema: values.tombstone ? undefined : choice(values.valueSubject, values.valueMessage),
+            keySerde: values.keySubject === TOPIC_FORMAT && Boolean(values.key?.length),
+            valueSerde: values.valueSubject === TOPIC_FORMAT && !values.tombstone,
           });
         }}
       >
@@ -218,8 +244,9 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
               onChange={(next: string) => {
                 form.setFieldValue('partition', undefined);
                 if (!draft) {
-                  form.setFieldValue('keySubject', defaultSubject(subjectList, next, 'key'));
-                  form.setFieldValue('valueSubject', defaultSubject(subjectList, next, 'value'));
+                  const nextTopic = topics.find((item) => item.name === next);
+                  form.setFieldValue('keySubject', defaultSubject(subjectList, nextTopic, 'key'));
+                  form.setFieldValue('valueSubject', defaultSubject(subjectList, nextTopic, 'value'));
                 }
               }}
             />
@@ -236,7 +263,9 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
           label={
             <Space>
               Key
-              {subjectList.length > 0 && <SchemaPicker cluster={cluster} part="key" subjects={subjectList} />}
+              {(subjectList.length > 0 || targetTopic?.keyFormat?.encodable === true) && (
+                <SchemaPicker cluster={cluster} part="key" subjects={subjectList} format={targetTopic?.keyFormat} />
+              )}
             </Space>
           }
           tooltip="Empty: no key. With a schema, the key is JSON."
@@ -249,7 +278,9 @@ export function ProduceModal({ cluster, topic, topics, draft, onClose, onProduce
           label={
             <Space>
               Value
-              {subjectList.length > 0 && <SchemaPicker cluster={cluster} part="value" subjects={subjectList} />}
+              {(subjectList.length > 0 || targetTopic?.valueFormat?.encodable === true) && (
+                <SchemaPicker cluster={cluster} part="value" subjects={subjectList} format={targetTopic?.valueFormat} />
+              )}
               {!encoded && (
                 <Segmented<EditorMode>
                   size="small"

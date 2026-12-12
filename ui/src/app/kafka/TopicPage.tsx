@@ -53,6 +53,8 @@ function draftOf(message: MessageRow): ProduceDraft {
     valueSchema: message.valueSchema?.subject
       ? { subject: message.valueSchema.subject, message: message.valueSchema.message }
       : undefined,
+    keySerde: message.keyFormat !== undefined,
+    valueSerde: message.valueFormat !== undefined,
     note:
       masked.length > 0
         ? `${String(masked.length)} masked or binary headers were left out. Use Copy to send the message exactly as it is.`
@@ -242,6 +244,7 @@ export function TopicPage() {
                 topic={topic}
                 partitionIds={partitions.map((partition) => partition.id)}
                 canProduce={canProduce}
+                formatsOfTopic={{ key: detail.data?.topic.keyFormat, value: detail.data?.topic.valueFormat }}
                 onResend={(row) => {
                   setDraft(draftOf(row));
                 }}

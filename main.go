@@ -1,4 +1,5 @@
-// Command kui is a read-only web UI for browsing and searching Kafka topics.
+// Command kui is a web UI for Kafka: browse and search topics, produce, and
+// manage topics, consumer groups, schemas, connectors and ACLs.
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/victornguen/KUI/internal/connect"
 	"github.com/victornguen/KUI/internal/kafka"
 	"github.com/victornguen/KUI/internal/schema"
+	"github.com/victornguen/KUI/internal/serde"
 )
 
 // Config is the YAML configuration. ${VAR} references are expanded from the
@@ -31,6 +33,8 @@ type Config struct {
 	Auth      AuthConfig            `yaml:"auth"`
 	Access    AccessConfig          `yaml:"access"`
 	Masking   kafka.MaskingConfig   `yaml:"masking"`
+	// Serdes apply to every cluster, after the cluster's own serdes.
+	Serdes []serde.Config `yaml:"serdes"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -63,6 +67,16 @@ func loadConfig(path string) (Config, error) {
 		}
 		config.Clusters = append(config.Clusters, cluster)
 	}
+	base := "."
+	if path != "" {
+		base = filepath.Dir(path)
+	}
+	for index := range config.Clusters {
+		config.Clusters[index].Serdes = append(config.Clusters[index].Serdes, config.Serdes...)
+		for serdeIndex := range config.Clusters[index].Serdes {
+			config.Clusters[index].Serdes[serdeIndex] = resolvePaths(config.Clusters[index].Serdes[serdeIndex], base)
+		}
+	}
 	config.Listen = cmpOr(os.Getenv("KUI_LISTEN"), config.Listen)
 	config.Access.DefaultRole = cmpOr(os.Getenv("KUI_DEFAULT_ROLE"), config.Access.DefaultRole)
 	config.StaticDir = cmpOr(os.Getenv("KUI_STATIC_DIR"), config.StaticDir)
@@ -70,6 +84,33 @@ func loadConfig(path string) (Config, error) {
 		return config, errors.New("no clusters configured: set clusters in the config file or KUI_BROKERS")
 	}
 	return config, nil
+}
+
+// resolvePaths makes serde file paths relative to the config file's directory.
+func resolvePaths(config serde.Config, base string) serde.Config {
+	resolve := func(format *serde.Format) *serde.Format {
+		if format == nil {
+			return nil
+		}
+		copied := *format
+		join := func(path string) string {
+			if path == "" || filepath.IsAbs(path) {
+				return path
+			}
+			return filepath.Join(base, path)
+		}
+		copied.DescriptorSet, copied.SchemaFile = join(copied.DescriptorSet), join(copied.SchemaFile)
+		copied.ImportPaths = make([]string, len(format.ImportPaths))
+		for index, path := range format.ImportPaths {
+			copied.ImportPaths[index] = join(path)
+		}
+		if len(copied.ImportPaths) == 0 && len(copied.Files) > 0 {
+			copied.ImportPaths = []string{base}
+		}
+		return &copied
+	}
+	config.Key, config.Value = resolve(config.Key), resolve(config.Value)
+	return config
 }
 
 // expandEnv replaces ${VAR} in scalar values after parsing, so a secret with

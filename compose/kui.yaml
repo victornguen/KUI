@@ -2,3 +2,12 @@
 masking:
   headers: [token, authorization]
   fields: [password, "card"] # hidden in every view, search and export
+
+# Topics whose format is set here rather than found in the Schema Registry.
+serdes:
+  - topics: [telemetry]
+    key: { type: uuid }
+    value: { type: protobuf, files: [proto/telemetry.proto], message: demo.Reading }
+  - topics: [sensor-stats]
+    key: { type: int64 }
+    value: { type: msgpack }

@@ -23,6 +23,7 @@ import (
 
 	"github.com/victornguen/KUI/internal/connect"
 	"github.com/victornguen/KUI/internal/schema"
+	"github.com/victornguen/KUI/internal/serde"
 	"github.com/victornguen/KUI/internal/tlsconfig"
 )
 
@@ -50,6 +51,9 @@ type ClusterConfig struct {
 	// ProtectedTopics are glob patterns of more topics nobody may change here,
 	// e.g. a Schema Registry kafkastore.topic with a custom name.
 	ProtectedTopics []string `yaml:"protectedTopics"`
+	// Serdes set key and value formats of topics: Protobuf or Avro from
+	// files, MessagePack, CBOR, numbers and more. They win over the registry.
+	Serdes []serde.Config `yaml:"serdes"`
 }
 
 // TLSConfig enables TLS to the brokers.
@@ -68,6 +72,7 @@ type cluster struct {
 	connects []*connect.Client
 	// protectedTopics are glob patterns from the config.
 	protectedTopics []string
+	serdes          *serde.Set
 	options         []kgo.Opt
 	client          *kgo.Client
 	admin           *kadm.Client
@@ -94,6 +99,10 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 				err = fmt.Errorf("protectedTopics: bad pattern %q", pattern)
 			}
 		}
+		var serdes *serde.Set
+		if err == nil {
+			serdes, err = serde.New(config.Serdes)
+		}
 		var registry *schema.Registry
 		if err == nil && config.SchemaRegistry != nil {
 			registry, err = schema.New(*config.SchemaRegistry)
@@ -118,7 +127,7 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 			return nil, fmt.Errorf("kafka cluster %q: %w", config.Name, err)
 		}
 		result.names = append(result.names, config.Name)
-		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, connects: connects, protectedTopics: config.ProtectedTopics, options: options, client: client, admin: kadm.NewClient(client)}
+		result.clusters[config.Name] = &cluster{readOnly: config.ReadOnly, registry: registry, connects: connects, protectedTopics: config.ProtectedTopics, serdes: serdes, options: options, client: client, admin: kadm.NewClient(client)}
 	}
 	return result, nil
 }
@@ -205,6 +214,8 @@ func (c *Clusters) topics(ctx context.Context, name string, only ...string) ([]T
 			continue
 		}
 		topic := Topic{Name: detail.Topic, Internal: detail.IsInternal, Partitions: []Partition{}, Size: -1}
+		key, value := cluster.serdes.For(detail.Topic)
+		topic.KeyFormat, topic.ValueFormat = topicFormat(key), topicFormat(value)
 		if sizes.partitions[detail.Topic] != nil {
 			topic.Size = 0
 		}
@@ -497,19 +508,46 @@ func (c *Clusters) Connect(name, connectName string) (*connect.Client, error) {
 	return nil, fmt.Errorf("%w: no connect cluster %q", ErrNotFound, connectName)
 }
 
-// prepare decodes schema-encoded keys and values to JSON, then masks: masking
-// must see the decoded fields.
-func (c *Clusters) prepare(ctx context.Context, cluster *cluster, topic string, record Record) Record {
-	if cluster.registry != nil {
-		record.Key, record.KeySchema = cluster.registry.Decode(ctx, record.Key)
-		record.Value, record.ValueSchema = cluster.registry.Decode(ctx, record.Value)
-		// Masking works on JSON: undecoded schema data would show masked
-		// fields in clear, so it is withheld while field rules exist.
-		if c.masker.HasFields() {
-			key, value := withheld(record.Key, record.KeySchema), withheld(record.Value, record.ValueSchema)
-			record.Masked = !bytes.Equal(key, record.Key) || !bytes.Equal(value, record.Value)
-			record.Key, record.Value = key, value
+func topicFormat(format serde.Serde) *TopicFormat {
+	if format == nil {
+		return nil
+	}
+	_, err := format.Encode(nil)
+	return &TopicFormat{Name: format.Name(), Encodable: !errors.Is(err, serde.ErrNotEncodable)}
+}
+
+// decode turns a key or value into text or JSON with the topic's configured
+// format, else with the Schema Registry when it is in the wire format.
+func (c *cluster) decode(ctx context.Context, format serde.Serde, data []byte) ([]byte, *schema.Decoded, *Format) {
+	if data == nil {
+		return nil, nil, nil
+	}
+	if format != nil {
+		decoded, err := format.Decode(data)
+		if err != nil {
+			return data, nil, &Format{Name: format.Name(), Error: err.Error()}
 		}
+		return decoded, nil, &Format{Name: format.Name()}
+	}
+	if c.registry != nil {
+		decoded, info := c.registry.Decode(ctx, data)
+		return decoded, info, nil
+	}
+	return data, nil, nil
+}
+
+// prepare decodes keys and values to text or JSON, then masks: masking must
+// see the decoded fields.
+func (c *Clusters) prepare(ctx context.Context, cluster *cluster, topic string, record Record) Record {
+	keyFormat, valueFormat := cluster.serdes.For(topic)
+	record.Key, record.KeySchema, record.KeyFormat = cluster.decode(ctx, keyFormat, record.Key)
+	record.Value, record.ValueSchema, record.ValueFormat = cluster.decode(ctx, valueFormat, record.Value)
+	// Masking works on JSON: undecoded data would show masked fields in
+	// clear, so it is withheld while field rules exist.
+	if c.masker.HasFields() {
+		key, value := withheld(record.Key, record.KeySchema, record.KeyFormat), withheld(record.Value, record.ValueSchema, record.ValueFormat)
+		record.Masked = !bytes.Equal(key, record.Key) || !bytes.Equal(value, record.Value)
+		record.Key, record.Value = key, value
 	}
 	if cluster.protected(topic) {
 		record = secretFields.Apply(record)
@@ -520,11 +558,32 @@ func (c *Clusters) prepare(ctx context.Context, cluster *cluster, topic string, 
 // Withheld replaces schema data that could not be decoded while masking is on.
 const Withheld = "<withheld: not decoded with its schema, so masking cannot apply>"
 
-func withheld(data []byte, decoded *schema.Decoded) []byte {
-	if decoded != nil && decoded.Error != "" {
+func withheld(data []byte, decoded *schema.Decoded, format *Format) []byte {
+	if (decoded != nil && decoded.Error != "") || (format != nil && format.Error != "") {
 		return []byte(Withheld)
 	}
 	return data
+}
+
+// Encode encodes a key or value with the topic's configured format.
+func (c *Clusters) Encode(name, topic string, key bool, data []byte) ([]byte, error) {
+	cluster, err := c.get(name)
+	if err != nil {
+		return nil, err
+	}
+	keyFormat, valueFormat := cluster.serdes.For(topic)
+	format := valueFormat
+	if key {
+		format = keyFormat
+	}
+	if format == nil {
+		return nil, &InvalidError{Message: "no format is configured for this topic"}
+	}
+	encoded, err := format.Encode(data)
+	if err != nil {
+		return nil, &InvalidError{Message: format.Name() + ": " + err.Error()}
+	}
+	return encoded, nil
 }
 
 func (c *Clusters) get(name string) (*cluster, error) {

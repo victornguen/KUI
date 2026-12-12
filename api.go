@@ -184,8 +184,23 @@ type messageItem struct {
 	// KeySchema and ValueSchema tell which schema decoded key or value.
 	KeySchema   *schemaRef `json:"keySchema,omitempty"`
 	ValueSchema *schemaRef `json:"valueSchema,omitempty"`
+	// KeyFormat and ValueFormat tell which configured serde decoded them.
+	KeyFormat   *formatRef `json:"keyFormat,omitempty"`
+	ValueFormat *formatRef `json:"valueFormat,omitempty"`
 	// Masked: masking changed the key or value, or withheld it.
 	Masked bool `json:"masked,omitempty"`
+}
+
+type formatRef struct {
+	Name  string `json:"name"`
+	Error string `json:"error,omitempty"`
+}
+
+func toFormatRef(format *kafka.Format) *formatRef {
+	if format == nil {
+		return nil
+	}
+	return &formatRef{Name: format.Name, Error: format.Error}
 }
 
 type schemaRef struct {
@@ -274,6 +289,8 @@ func toMessageItem(record kafka.Record) messageItem {
 		Headers:     []headerItem{},
 		KeySchema:   toSchemaRef(record.KeySchema),
 		ValueSchema: toSchemaRef(record.ValueSchema),
+		KeyFormat:   toFormatRef(record.KeyFormat),
+		ValueFormat: toFormatRef(record.ValueFormat),
 		Masked:      record.Masked,
 	}
 	for _, header := range record.Headers {
@@ -314,7 +331,10 @@ type produceRequest struct {
 	// of the Schema Registry.
 	KeySchema   *schemaChoice `json:"keySchema"`
 	ValueSchema *schemaChoice `json:"valueSchema"`
-	Headers     []struct {
+	// KeySerde and ValueSerde encode with the topic's configured format.
+	KeySerde   bool `json:"keySerde"`
+	ValueSerde bool `json:"valueSerde"`
+	Headers    []struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
 	} `json:"headers"`
@@ -388,8 +408,19 @@ func (a *api) produceMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if (body.KeySerde && body.KeySchema != nil) || (body.ValueSerde && body.ValueSchema != nil) {
+		writeError(w, http.StatusBadRequest, "choose a schema or the topic's format, not both")
+		return
+	}
 	if message.Key, err = a.encodeWith(r, body.KeySchema, message.Key, "key"); err == nil {
 		message.Value, err = a.encodeWith(r, body.ValueSchema, message.Value, "value")
+	}
+	cluster, topic := r.PathValue("cluster"), r.PathValue("topic")
+	if err == nil && body.KeySerde && message.Key != nil {
+		message.Key, err = a.clusters.Encode(cluster, topic, true, message.Key)
+	}
+	if err == nil && body.ValueSerde && message.Value != nil {
+		message.Value, err = a.clusters.Encode(cluster, topic, false, message.Value)
 	}
 	if err != nil {
 		a.fail(w, r, err)

@@ -77,6 +77,9 @@ export interface ProduceRequest {
   headers: { key: string; value: string }[];
   keySchema?: SchemaChoice | undefined;
   valueSchema?: SchemaChoice | undefined;
+  /** Encode with the topic's configured format. */
+  keySerde?: boolean | undefined;
+  valueSerde?: boolean | undefined;
 }
 
 export function produceMessage(cluster: string, topic: string, message: ProduceRequest) {

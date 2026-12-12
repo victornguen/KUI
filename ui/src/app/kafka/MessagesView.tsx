@@ -32,7 +32,7 @@ import { z } from 'zod';
 import { detectPayload, previewOf } from '@/shared/format/detect';
 import { FormatViewer } from '@/shared/ui/FormatViewer';
 
-import type { KafkaMessage, SchemaRef } from '../api/schemas';
+import type { FormatRef, KafkaMessage, SchemaRef, TopicFormat } from '../api/schemas';
 import { SearchPanel } from './SearchPanel';
 import { useLiveTail } from './useLiveTail';
 import {
@@ -127,6 +127,19 @@ function SchemaTag({ label, schema }: { label: string; schema: SchemaRef | undef
   );
 }
 
+function FormatTag({ label, format }: { label: string; format: FormatRef | undefined }) {
+  if (!format) return null;
+  return format.error ? (
+    <Tooltip title={format.error}>
+      <Tag color="error">{`${label}: ${format.name}, not decoded`}</Tag>
+    </Tooltip>
+  ) : (
+    <Tooltip title="Decoded with the format set for this topic">
+      <Tag color="purple">{`${label}: ${format.name}`}</Tag>
+    </Tooltip>
+  );
+}
+
 function RowDetails({ message, onFilterHeader }: RowDetailsProps) {
   return (
     <Tabs
@@ -134,6 +147,8 @@ function RowDetails({ message, onFilterHeader }: RowDetailsProps) {
         <Space size={0}>
           <SchemaTag label="Key" schema={message.keySchema} />
           <SchemaTag label="Value" schema={message.valueSchema} />
+          <FormatTag label="Key" format={message.keyFormat} />
+          <FormatTag label="Value" format={message.valueFormat} />
         </Space>
       }
       items={[
@@ -196,9 +211,19 @@ interface MessagesViewProps {
   canProduce: boolean;
   onResend: (message: MessageRow) => void;
   onCopy: (message: MessageRow) => void;
+  /** The topic's configured formats, to tell what can be sent again. */
+  formatsOfTopic?: { key?: TopicFormat | undefined; value?: TopicFormat | undefined } | undefined;
 }
 
-export function MessagesView({ cluster, topic, partitionIds, canProduce, onResend, onCopy }: MessagesViewProps) {
+export function MessagesView({
+  cluster,
+  topic,
+  partitionIds,
+  canProduce,
+  onResend,
+  onCopy,
+  formatsOfTopic,
+}: MessagesViewProps) {
   const [form] = Form.useForm<FilterValues>();
   const [searchParams, setSearchParams] = useSearchParams();
   const applied = useMemo(() => readView(searchParams.get('view')), [searchParams]);
@@ -462,13 +487,22 @@ export function MessagesView({ cluster, topic, partitionIds, canProduce, onResen
                     const undecoded = [message.keySchema, message.valueSchema].some(
                       (schema) => schema !== undefined && (schema.error !== undefined || !schema.subject)
                     );
+                    const formats = [
+                      [message.keyFormat, formatsOfTopic?.key],
+                      [message.valueFormat, formatsOfTopic?.value],
+                    ] as const;
+                    const formatBlocked = formats.find(
+                      ([decoded, configured]) => decoded && (decoded.error !== undefined || !configured?.encodable)
+                    );
                     const resendBlocked = message.masked
                       ? 'Masked data would be sent as shown: use Copy'
                       : undecoded
                         ? 'Not decoded with its schema: use Copy'
-                        : isBinary
-                          ? 'Binary data cannot be edited: use Copy'
-                          : null;
+                        : formatBlocked
+                          ? `${formatBlocked[0]?.name ?? 'This format'} cannot be sent again: use Copy`
+                          : isBinary
+                            ? 'Binary data cannot be edited: use Copy'
+                            : null;
                     return (
                       <Space size={4}>
                         <Tooltip title={resendBlocked ?? 'Edit and send again'}>

@@ -21,6 +21,10 @@ export const schemaRefSchema = z.object({
 });
 export type SchemaRef = z.infer<typeof schemaRefSchema>;
 
+/** Which configured serde decoded a key or value. */
+export const formatRefSchema = z.object({ name: z.string(), error: z.string().optional() });
+export type FormatRef = z.infer<typeof formatRefSchema>;
+
 export const subjectSchema = z.object({
   name: z.string(),
   type: z.string().default('AVRO'),
@@ -60,6 +64,10 @@ const partitionSchema = z.object({
   size: z.number().default(-1),
 });
 
+/** A key or value format set for the topic in the serdes config. */
+const topicFormatSchema = z.object({ name: z.string(), encodable: z.boolean() });
+export type TopicFormat = z.infer<typeof topicFormatSchema>;
+
 const topicSchema = z.object({
   name: z.string(),
   internal: z.boolean(),
@@ -67,6 +75,8 @@ const topicSchema = z.object({
   replicationFactor: z.number().default(0),
   underReplicated: z.number().default(0),
   size: z.number().default(-1),
+  keyFormat: topicFormatSchema.optional(),
+  valueFormat: topicFormatSchema.optional(),
 });
 
 export const configEntrySchema = z.object({
@@ -164,6 +174,8 @@ export const kafkaMessagesSchema = z.object({
       headers: list(z.object({ key: z.string(), value: payloadSchema, masked: z.boolean().optional() })),
       keySchema: schemaRefSchema.optional(),
       valueSchema: schemaRefSchema.optional(),
+      keyFormat: formatRefSchema.optional(),
+      valueFormat: formatRefSchema.optional(),
       masked: z.boolean().optional(),
     })
   ),
