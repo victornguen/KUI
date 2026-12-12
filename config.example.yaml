@@ -88,7 +88,7 @@ auth:
 # {"msg":"audit","user":...,"method":...,"path":...,"status":...}.
 access:
   defaultRole: producer # users matching no rule, and everyone without a login
-  rules: # need oidc or ldap; a user gets the highest matching role
+  rules: # need a login (oidc, ldap or proxy); a user gets the highest matching role
     - role: admin
       clusters: ["local"] # glob patterns, all clusters when empty
       groups: [kafka-admins]
@@ -99,3 +99,26 @@ access:
 masking:
   headers: [token, authorization, "x-api-key"] # regular expressions, whole name
   fields: [password, "card.*"] # JSON field names at any depth
+
+# Key and value formats of topics outside the Schema Registry, for every
+# cluster (a cluster can have its own serdes list too, which comes first).
+# Types: string, int32, int64, uint32, uint64, double, uuid, hex, base64,
+# msgpack, cbor, protobuf, protobuf-raw, avro. Decoded for browsing and search,
+# encoded when producing (except protobuf-raw).
+serdes:
+  - topics: ["telemetry*"] # glob patterns
+    key: {type: uuid}
+    value:
+      type: protobuf
+      files: [proto/telemetry.proto] # or descriptorSet: telemetry.pb (protoc -o)
+      importPaths: [proto]
+      message: demo.Reading
+  - topics: [payments-avro]
+    value: {type: avro, schemaFile: avro/payment.avsc}
+
+# Messages per second and consumer lag for the charts, sampled from Kafka
+# (no JMX needed).
+metrics:
+  interval: 30s # at least 5s
+  history: 120 # samples kept: an hour at 30s
+  # prometheusListen: ":9308" # /metrics without login, on its own address

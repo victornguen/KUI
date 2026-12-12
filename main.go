@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -53,7 +54,14 @@ func loadConfig(path string) (Config, error) {
 			return config, fmt.Errorf("parse %s: %w", path, err)
 		}
 		expandEnv(&document)
-		if err := document.Decode(&config); err != nil {
+		// Unknown keys are errors: a misspelt readOnly must not leave a cluster writable.
+		expanded, err := yaml.Marshal(&document)
+		if err != nil {
+			return config, fmt.Errorf("parse %s: %w", path, err)
+		}
+		decoder := yaml.NewDecoder(bytes.NewReader(expanded))
+		decoder.KnownFields(true)
+		if err := decoder.Decode(&config); err != nil {
 			return config, fmt.Errorf("parse %s: %w", path, err)
 		}
 	}

@@ -265,3 +265,14 @@ func TestMemoryLimit(t *testing.T) {
 	assert.Zero(t, memoryLimit("256MiB", write("500\n")))
 	assert.Zero(t, memoryLimit("", filepath.Join(dir, "missing")))
 }
+
+func TestLoadConfigIsStrict(t *testing.T) {
+	config, err := loadConfig("config.example.yaml")
+	require.NoError(t, err, "the documented example parses")
+	assert.True(t, config.Clusters[1].ReadOnly)
+
+	path := filepath.Join(t.TempDir(), "kui.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("clusters:\n  - name: prod\n    brokers: [b:9092]\n    readonly: true\n"), 0o600))
+	_, err = loadConfig(path)
+	assert.ErrorContains(t, err, "field readonly not found")
+}
