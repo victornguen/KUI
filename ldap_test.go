@@ -221,3 +221,57 @@ func TestLDAPConfig(t *testing.T) {
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/auth/logout", nil))
 	assert.Equal(t, "/auth/login", recorder.Header().Get("Location"))
 }
+
+// TestOpenLDAP runs against a real OpenLDAP, when KUI_TEST_OPENLDAP_CA names its CA:
+//
+//	docker run -d --name kui-openldap --hostname localhost -p 10389:389 -p 10637:636 \
+//	  -e LDAP_DOMAIN=example.org -e LDAP_ADMIN_PASSWORD=admin -e LDAP_TLS_VERIFY_CLIENT=never osixia/openldap:1.5.0
+//	docker exec kui-openldap cat /container/service/:ssl-tools/assets/default-ca/default-ca.pem > ca.pem
+//
+// with people alice (alice-pass, in cn=kafka-admins), bob (bob-pass) and a
+// user whose uid is literally "b*" (star-pass) under ou=people,dc=example,dc=org.
+func TestOpenLDAP(t *testing.T) {
+	ca := os.Getenv("KUI_TEST_OPENLDAP_CA")
+	if ca == "" {
+		t.Skip("KUI_TEST_OPENLDAP_CA is not set")
+	}
+	for _, address := range []string{"ldap://localhost:10389", "ldaps://localhost:10637"} {
+		t.Run(address, func(t *testing.T) {
+			config := LDAPConfig{
+				URL: address, BindDN: "cn=admin,dc=example,dc=org", BindPassword: "admin",
+				UserBaseDN: "ou=people,dc=example,dc=org", GroupBaseDN: "ou=groups,dc=example,dc=org",
+			}
+			config.TLS.CAFile = ca
+			a, err := newAuth(t.Context(), AuthConfig{LDAP: config, SessionSecret: strings.Repeat("s", 32)})
+			require.NoError(t, err)
+			a.access, err = newAccess(AccessConfig{DefaultRole: "viewer", Rules: []AccessRule{{Role: "admin", Groups: []string{"kafka-admins"}}}},
+				[]string{"prod"}, true)
+			require.NoError(t, err)
+			login := func(username, password string) *httptest.ResponseRecorder {
+				return postLogin(a, url.Values{"username": {username}, "password": {password}}, nil)
+			}
+
+			alice := sessionOf(t, a, login("alice", "alice-pass"))
+			assert.Equal(t, session{Email: "alice", Name: "Alice Admin", Roles: map[string]string{"prod": "admin"}, Expires: alice.Expires}, alice)
+			bob := sessionOf(t, a, login("BOB", "bob-pass"))
+			assert.Equal(t, "bob", bob.Email, "the directory's spelling")
+			assert.Equal(t, "Bob Builder", bob.Name, "cn without displayName")
+			assert.Equal(t, "viewer", bob.Roles["prod"])
+			star := sessionOf(t, a, login("b*", "star-pass"))
+			assert.Equal(t, "b*", star.Email, "a literal star, escaped in the filter")
+
+			for name, credentials := range map[string][2]string{
+				"wrong password": {"alice", "nope"},
+				"wildcard":       {"*", "bob-pass"},
+				"prefix":         {"b*", "bob-pass"},
+				"injection":      {"alice)(uid=*", "alice-pass"},
+				"empty password": {"alice", ""},
+			} {
+				assert.Equal(t, http.StatusUnauthorized, login(credentials[0], credentials[1]).Code, name)
+			}
+
+			a.ldap.config.UserBaseDN = "ou=nobody,dc=example,dc=org"
+			assert.Equal(t, http.StatusUnauthorized, login("alice", "alice-pass").Code, "a missing base DN is logged, not shown")
+		})
+	}
+}
