@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,12 +20,17 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// AuthConfig enables OIDC single sign-on. Without issuerURL the UI is open.
+// AuthConfig enables a login: OIDC single sign-on or an LDAP login form.
+// Without either the UI is open.
 type AuthConfig struct {
 	OIDC OIDCConfig `yaml:"oidc"`
+	LDAP LDAPConfig `yaml:"ldap"`
 	// SessionSecret signs cookies; at least 32 characters, same on every replica.
 	SessionSecret string        `yaml:"sessionSecret"`
 	SessionTTL    time.Duration `yaml:"sessionTTL"`
+	// InsecureCookies drops the Secure flag of LDAP session cookies, for KUI
+	// served over plain http on another host than localhost. OIDC follows redirectURL.
+	InsecureCookies bool `yaml:"insecureCookies"`
 }
 
 // OIDCConfig is an OpenID Connect client (Keycloak, Okta, Auth0, Google, Entra ID, Dex, ...).
@@ -51,15 +57,19 @@ const (
 )
 
 type auth struct {
-	config    OIDCConfig
-	oauth     oauth2.Config
-	verifier  *oidc.IDTokenVerifier
-	logoutURL string
-	secret    []byte
-	ttl       time.Duration
-	secure    bool
-	now       func() time.Time
-	access    *access
+	config OIDCConfig
+	ldap   *ldapLogin
+	// callbackPath is the OIDC redirect path, public like /auth/.
+	callbackPath string
+	logger       *slog.Logger
+	oauth        oauth2.Config
+	verifier     *oidc.IDTokenVerifier
+	logoutURL    string
+	secret       []byte
+	ttl          time.Duration
+	secure       bool
+	now          func() time.Time
+	access       *access
 }
 
 // session is the signed content of the session cookie.
@@ -80,8 +90,25 @@ type loginState struct {
 }
 
 func newAuth(ctx context.Context, config AuthConfig) (*auth, error) {
-	result := &auth{config: config.OIDC, secret: []byte(config.SessionSecret), ttl: config.SessionTTL, now: time.Now}
-	if config.OIDC.IssuerURL == "" {
+	result := &auth{config: config.OIDC, secret: []byte(config.SessionSecret), ttl: config.SessionTTL, now: time.Now, logger: slog.Default()}
+	useOIDC, useLDAP := config.OIDC.IssuerURL != "", config.LDAP.URL != ""
+	switch {
+	case !useOIDC && !useLDAP:
+		return result, nil
+	case useOIDC && useLDAP:
+		return nil, errors.New("set auth.oidc or auth.ldap, not both")
+	case len(config.SessionSecret) < 32:
+		return nil, errors.New("sessionSecret must be at least 32 characters")
+	}
+	if result.ttl <= 0 {
+		result.ttl = 12 * time.Hour
+	}
+	if useLDAP {
+		var err error
+		if result.ldap, err = newLDAP(config.LDAP); err != nil {
+			return nil, err
+		}
+		result.secure = !config.InsecureCookies
 		return result, nil
 	}
 	switch {
@@ -89,17 +116,13 @@ func newAuth(ctx context.Context, config AuthConfig) (*auth, error) {
 		return nil, errors.New("oidc.clientID is required")
 	case config.OIDC.RedirectURL == "":
 		return nil, errors.New("oidc.redirectURL is required")
-	case len(config.SessionSecret) < 32:
-		return nil, errors.New("sessionSecret must be at least 32 characters")
 	}
 	redirect, err := url.Parse(config.OIDC.RedirectURL)
 	if err != nil || redirect.Host == "" {
 		return nil, errors.New("oidc.redirectURL must be an absolute URL")
 	}
 	result.secure = redirect.Scheme == "https"
-	if result.ttl <= 0 {
-		result.ttl = 12 * time.Hour
-	}
+	result.callbackPath = cmpOr(redirect.Path, "/")
 	if result.config.GroupsClaim == "" {
 		result.config.GroupsClaim = "groups"
 	}
@@ -127,20 +150,20 @@ func newAuth(ctx context.Context, config AuthConfig) (*auth, error) {
 	return result, nil
 }
 
-func (a *auth) enabled() bool { return a.verifier != nil }
+func (a *auth) enabled() bool { return a.verifier != nil || a.ldap != nil }
 
 func (a *auth) register(mux *http.ServeMux) {
-	if !a.enabled() {
+	switch {
+	case a.ldap != nil:
+		mux.HandleFunc("GET /auth/login", a.loginForm)
+		mux.HandleFunc("POST /auth/login", a.loginSubmit)
+	case a.verifier != nil:
+		mux.HandleFunc("GET /auth/login", a.login)
+		mux.HandleFunc("GET "+a.callbackPath, a.callback)
+	default:
 		return
 	}
-	mux.HandleFunc("GET /auth/login", a.login)
-	mux.HandleFunc("GET "+mustPath(a.config.RedirectURL), a.callback)
 	mux.HandleFunc("GET /auth/logout", a.logout)
-}
-
-func mustPath(raw string) string {
-	parsed, _ := url.Parse(raw)
-	return cmpOr(parsed.Path, "/")
 }
 
 // middleware lets authenticated requests through: the API answers 401, pages
@@ -148,7 +171,7 @@ func mustPath(raw string) string {
 func (a *auth) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w)
-		if !a.enabled() || r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == mustPath(a.config.RedirectURL) {
+		if !a.enabled() || r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/auth/") || (a.callbackPath != "" && r.URL.Path == a.callbackPath) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -285,6 +308,10 @@ func (a *auth) role(r *http.Request, cluster string) Role {
 
 func (a *auth) logout(w http.ResponseWriter, r *http.Request) {
 	a.setCookie(w, sessionCookie, "", -time.Second)
+	if a.ldap != nil {
+		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		return
+	}
 	if a.logoutURL == "" {
 		_, _ = w.Write([]byte("Logged out."))
 		return

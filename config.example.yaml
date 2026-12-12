@@ -28,7 +28,8 @@ clusters:
       username: kui
       password: ${KAFKA_PASSWORD}
 
-# Optional OpenID Connect SSO. Without auth.oidc.issuerURL the UI is open.
+# Optional login: OpenID Connect SSO or an LDAP form (one of them). Without
+# either the UI is open.
 auth:
   sessionSecret: ${KUI_SESSION_SECRET} # 32+ characters, same on every replica
   sessionTTL: 12h
@@ -44,13 +45,26 @@ auth:
     allowedGroups: [kafka-users]
     groupsClaim: groups
     insecureSkipEmailVerified: false
+  # Instead of oidc: a login form checked against a directory. KUI finds the
+  # user with the service account, reads the groups, then binds as the user.
+  # ldap:
+  #   url: ldaps://ldap.example.com:636     # or ldap:// upgraded with StartTLS
+  #   tls: {caFile: /etc/kui/ldap-ca.pem}
+  #   bindDN: cn=kui,ou=services,dc=example,dc=org
+  #   bindPassword: ${KUI_LDAP_BIND_PASSWORD}
+  #   userBaseDN: ou=people,dc=example,dc=org
+  #   userFilter: (uid={username})          # AD: (sAMAccountName={username})
+  #   groupBaseDN: ou=groups,dc=example,dc=org
+  #   groupFilter: (member={dn})            # posixGroup: (memberUid={username})
+  #   trustEmail: false                     # let rules match the mail attribute
+  #   allowedGroups: [kafka-users]
 
 # Roles: viewer (browse), producer (+ produce), admin (+ topics, offsets,
 # schemas, connectors, ACLs, SCRAM users). Every change is written to the log as
 # {"msg":"audit","user":...,"method":...,"path":...,"status":...}.
 access:
-  defaultRole: producer # users matching no rule, and everyone without SSO
-  rules: # need SSO; a user gets the highest matching role
+  defaultRole: producer # users matching no rule, and everyone without a login
+  rules: # need oidc or ldap; a user gets the highest matching role
     - role: admin
       clusters: ["local"] # glob patterns, all clusters when empty
       groups: [kafka-admins]

@@ -58,13 +58,37 @@ sso:
   # would change on every render and log everyone out: set existingSecret there.
   existingSecret: ""
 
+# LDAP login form (OpenLDAP, Active Directory, FreeIPA, ...), instead of sso.
+# KUI finds the user with the service account, reads their groups, then binds as
+# the user to check the password. Failed logins are throttled per name and address.
+ldap:
+  enabled: false
+  url: ""                  # ldaps://ldap.example.com:636, or ldap:// upgraded with StartTLS
+  tls: {}                  # caFile: a private CA, mounted with extraVolumes
+  bindDN: ""               # service account; anonymous search when empty
+  bindPassword: ""         # ignored when existingSecret is set
+  userBaseDN: ""           # e.g. ou=people,dc=example,dc=org
+  userFilter: "(uid={username})"   # Active Directory: (sAMAccountName={username})
+  groupBaseDN: ""          # e.g. ou=groups,dc=example,dc=org; no groups when empty
+  groupFilter: "(member={dn})"     # posixGroup: (memberUid={username})
+  groupNameAttribute: cn
+  emailAttribute: mail
+  nameAttribute: ""        # displayName, else cn
+  # Let access rules match the email attribute. Off: some directories let users
+  # edit their own mail; group rules are the safe choice.
+  trustEmail: false
+  allowedGroups: []        # when set, only these groups may log in
+  sessionTTL: 12h
+  # Secret with keys `bind-password` and `session-secret` (32+ chars); see sso.existingSecret.
+  existingSecret: ""
+
 # Who may change what. Roles: viewer (browse), producer (+ produce messages),
 # admin (+ topics, offsets, schemas, connectors, ACLs and users).
 access:
-  # Role of users matching no rule, and of everyone without SSO. Deleting topics
+  # Role of users matching no rule, and of everyone without a login. Deleting topics
   # and other admin actions are therefore off unless you opt in.
   defaultRole: producer
-  # Rules need SSO. A user gets the highest role of the rules they match.
+  # Rules need sso or ldap. A user gets the highest role of the rules they match.
   rules: []
   # - role: admin
   #   clusters: ["dev-*"]                # glob; all clusters when empty

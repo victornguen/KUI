@@ -49,6 +49,18 @@ spec:
                   name: {{ include "kui.ssoSecretName" . }}
                   key: session-secret
             {{- end }}
+            {{- if .Values.ldap.enabled }}
+            - name: KUI_LDAP_BIND_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kui.ldapSecretName" . }}
+                  key: bind-password
+            - name: KUI_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kui.ldapSecretName" . }}
+                  key: session-secret
+            {{- end }}
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

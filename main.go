@@ -201,6 +201,7 @@ func run(configPath string, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
 	}
+	auth.logger = logger
 	if auth.access, err = newAccess(config.Access, clusters.Names(), auth.enabled()); err != nil {
 		return err
 	}

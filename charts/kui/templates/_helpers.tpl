@@ -24,6 +24,10 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
+{{- define "kui.ldapSecretName" -}}
+{{- .Values.ldap.existingSecret | default (printf "%s-ldap" (include "kui.fullname" .)) }}
+{{- end }}
+
 {{- define "kui.ssoSecretName" -}}
 {{- .Values.sso.existingSecret | default (printf "%s-sso" (include "kui.fullname" .)) }}
 {{- end }}
@@ -37,6 +41,17 @@ access:
   {{- .Values.access | toYaml | nindent 2 }}
 masking:
   {{- .Values.masking | toYaml | nindent 2 }}
+{{- if and .Values.sso.enabled .Values.ldap.enabled }}
+{{- fail "enable sso or ldap, not both" }}
+{{- end }}
+{{- if .Values.ldap.enabled }}
+auth:
+  sessionSecret: ${KUI_SESSION_SECRET}
+  sessionTTL: {{ .Values.ldap.sessionTTL }}
+  ldap:
+    {{- omit .Values.ldap "enabled" "existingSecret" "bindPassword" "sessionTTL" | toYaml | nindent 4 }}
+    bindPassword: ${KUI_LDAP_BIND_PASSWORD}
+{{- end }}
 {{- if .Values.sso.enabled }}
 auth:
   sessionSecret: ${KUI_SESSION_SECRET}

@@ -2,8 +2,10 @@ package kafka
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/victornguen/KUI/internal/schema"
@@ -84,7 +86,9 @@ func TestPrepareWithSerdes(t *testing.T) {
 	if string(got.Key) != "7" || got.KeyFormat.Name != "int64" || got.ValueFormat.Name != "msgpack" {
 		t.Fatalf("decoded %q %+v %+v", got.Key, got.KeyFormat, got.ValueFormat)
 	}
-	if string(got.Value) != `{"cpu":0.5,"password":"***"}` || !got.Masked {
+	// The encoder writes map keys in any order.
+	var decoded map[string]any
+	if json.Unmarshal(got.Value, &decoded) != nil || !reflect.DeepEqual(decoded, map[string]any{"cpu": 0.5, "password": "***"}) || !got.Masked {
 		t.Fatalf("value = %s masked=%v", got.Value, got.Masked)
 	}
 	// Data that does not decode is withheld while masking fields.
