@@ -284,7 +284,9 @@ func (c *Clusters) topics(ctx context.Context, name string, only ...string) ([]T
 		if detail.Err != nil {
 			continue
 		}
-		topic := Topic{Name: detail.Topic, Internal: detail.IsInternal, Partitions: []Partition{}, Size: -1}
+		// Internal: Kafka's own, and every topic nobody may change (_schemas, Connect
+		// storage, ksqlDB's _confluent-ksql-*, protectedTopics), hidden by default.
+		topic := Topic{Name: detail.Topic, Internal: detail.IsInternal || cluster.protected(detail.Topic), Partitions: []Partition{}, Size: -1}
 		key, value := cluster.serdes.For(detail.Topic)
 		topic.KeyFormat, topic.ValueFormat = topicFormat(key), topicFormat(value)
 		if sizes.partitions[detail.Topic] != nil {

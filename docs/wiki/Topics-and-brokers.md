@@ -1,6 +1,6 @@
 # Topics and brokers
 
-The topic list shows partitions, replicas (with a warning when some are out of sync), approximate message counts and size on disk. Internal topics are hidden unless asked for.
+The topic list shows partitions, replicas (with a warning when some are out of sync), approximate message counts, messages per second and size on disk. Internal topics (see below) are hidden unless asked for.
 
 ![Topics](https://raw.githubusercontent.com/victornguen/KUI/main/docs/images/topics.png)
 

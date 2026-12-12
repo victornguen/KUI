@@ -1,5 +1,6 @@
 # Local try-out: a single-node Kafka, a Schema Registry, a Kafka Connect worker,
-# a ksqlDB server and KUI on http://localhost:8080
+# a ksqlDB server and KUI on http://localhost:8080. Heaps are capped so the
+# stack fits in about 2 GB of Docker memory.
 #   docker compose up --build
 #   ./compose/seed.sh        # optional demo data
 services:
@@ -23,6 +24,7 @@ services:
       # which is a super user: fine for a local try-out only.
       KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
       KAFKA_SUPER_USERS: User:ANONYMOUS
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
 
   schema-registry:
     image: confluentinc/cp-schema-registry:7.9.1
@@ -32,6 +34,7 @@ services:
       SCHEMA_REGISTRY_HOST_NAME: schema-registry
       SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
       SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
+      SCHEMA_REGISTRY_HEAP_OPTS: -Xmx256m
     depends_on:
       - kafka
 
@@ -40,6 +43,8 @@ services:
     command: ["/opt/kafka/bin/connect-distributed.sh", "/etc/kui-demo/connect.properties"]
     ports:
       - "28083:8083"
+    environment:
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
     volumes:
       - ./compose/connect.properties:/etc/kui-demo/connect.properties:ro
     depends_on:
@@ -57,6 +62,7 @@ services:
       KSQL_KSQL_INTERNAL_TOPIC_REPLICAS: 1
       KSQL_KSQL_LOGGING_PROCESSING_TOPIC_REPLICATION_FACTOR: 1
       KSQL_KSQL_STREAMS_REPLICATION_FACTOR: 1
+      KSQL_HEAP_OPTS: -Xms256m -Xmx512m
     depends_on:
       - kafka
       - schema-registry
