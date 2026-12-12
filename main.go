@@ -161,7 +161,7 @@ func main() {
 	}
 }
 
-// memoryLimit is 80% of the container's cgroup v2 memory limit, so the garbage
+// memoryLimit is 70% of the container's cgroup v2 memory limit, so the garbage
 // collector works harder before the kernel kills the process. 0 when
 // GOMEMLIMIT is set or there is no limit.
 func memoryLimit(env, cgroupFile string) int64 {
@@ -176,7 +176,7 @@ func memoryLimit(env, cgroupFile string) int64 {
 	if err != nil || limit <= 0 {
 		return 0 // "max" means no limit
 	}
-	return limit / 5 * 4
+	return limit / 10 * 7
 }
 
 func run(configPath string, logger *slog.Logger) error {

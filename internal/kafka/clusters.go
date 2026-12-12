@@ -256,6 +256,13 @@ func (c *Clusters) Read(ctx context.Context, name string, query Query) (ReadResu
 	}
 
 	searching := query.Match != nil
+	if searching {
+		release, err := searchSlot(ctx)
+		if err != nil {
+			return ReadResult{}, err
+		}
+		defer release()
+	}
 	budget := readTimeout
 	if searching {
 		budget = searchTimeout
@@ -296,21 +303,11 @@ func (c *Clusters) Read(ctx context.Context, name string, query Query) (ReadResu
 
 // scan reads partition spans with a group-less client. visit=false stops
 // reading. done=false: the context expired before the spans were read.
-// scanSlots bounds the reads running at once across all clusters: each one
-// holds up to a fetch of decompressed batches, and searches can be deep.
-// ponytail: a fixed 4, make it a setting if big servers need more.
-var scanSlots = make(chan struct{}, 4)
-
 func (c *cluster) scan(ctx context.Context, topic string, spans map[int32]Span, visit func(Record) bool) (bool, error) {
 	if len(spans) == 0 {
 		return true, nil
 	}
-	select {
-	case scanSlots <- struct{}{}:
-		defer func() { <-scanSlots }()
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
+
 	offsets := make(map[int32]kgo.Offset, len(spans))
 	stops := make(map[int32]int64, len(spans))
 	for id, span := range spans {
@@ -488,6 +485,28 @@ func (c *cluster) partitionExists(ctx context.Context, topic string, partition i
 }
 
 // ErrNoRegistry: the cluster has no schemaRegistry configured.
+// ErrBusy: as many searches as the server allows are running.
+var ErrBusy = errors.New("kafka: too many searches are running, try again in a moment")
+
+// searchSlots bounds the searches running at once across all clusters: each
+// holds up to a fetch of decompressed batches and can read 15 s. Plain reads
+// stop at their limit, so they do not wait here.
+// ponytail: global, not per user; one person can take all 4 for up to 15 s.
+var searchSlots = make(chan struct{}, 4)
+
+func searchSlot(ctx context.Context) (func(), error) {
+	wait := time.NewTimer(5 * time.Second)
+	defer wait.Stop()
+	select {
+	case searchSlots <- struct{}{}:
+		return func() { <-searchSlots }, nil
+	case <-wait.C:
+		return nil, ErrBusy
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 var ErrNoRegistry = errors.New("kafka: this cluster has no schema registry configured")
 
 // Registry returns the cluster's Schema Registry.

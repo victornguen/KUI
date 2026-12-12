@@ -260,7 +260,7 @@ func TestMemoryLimit(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 		return path
 	}
-	assert.Equal(t, int64(400), memoryLimit("", write("500\n")))
+	assert.Equal(t, int64(350), memoryLimit("", write("500\n")))
 	assert.Zero(t, memoryLimit("", write("max\n")))
 	assert.Zero(t, memoryLimit("256MiB", write("500\n")))
 	assert.Zero(t, memoryLimit("", filepath.Join(dir, "missing")))
