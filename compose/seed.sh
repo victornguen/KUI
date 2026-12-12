@@ -23,7 +23,9 @@ wait_for() {
 }
 wait_for "$API/topics" "KUI or Kafka"
 # empty TOPIC: true when the topic holds no messages yet, so a rerun skips it.
+# A new topic can take a moment to show up in the metadata, hence the wait.
 empty() {
+  wait_for "$API/topics/$1" "topic $1"
   command curl -s "$API/topics/$1" | python3 -c 'import json, sys; sys.exit(sum(p["high"] for p in json.load(sys.stdin)["topic"]["partitions"]) > 0)'
 }
 
@@ -106,9 +108,9 @@ fi
 if ! command curl -sf "$API/groups/billing-service" >/dev/null; then
 echo "creating consumer groups with lag..."
 kafka kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --group billing-service \
-  --from-beginning --max-messages 25 >/dev/null 2>&1 || true
+  --from-beginning --max-messages 25 --timeout-ms 30000 >/dev/null 2>&1 || true
 kafka kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic payments --group fraud-check \
-  --from-beginning --max-messages 30 >/dev/null 2>&1 || true
+  --from-beginning --max-messages 30 --timeout-ms 30000 >/dev/null 2>&1 || true
 fi
 
 echo "creating a connector..."
