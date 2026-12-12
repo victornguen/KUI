@@ -41,6 +41,17 @@ access:
   {{- .Values.access | toYaml | nindent 2 }}
 masking:
   {{- .Values.masking | toYaml | nindent 2 }}
+metrics:
+  disabled: {{ .Values.metrics.disabled }}
+  interval: {{ .Values.metrics.interval }}
+  history: {{ .Values.metrics.history }}
+  {{- if .Values.metrics.prometheus.enabled }}
+  prometheusListen: ":{{ .Values.metrics.prometheus.port }}"
+  {{- end }}
+{{- with .Values.serdes }}
+serdes:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 {{- if gt (len (compact (list .Values.sso.enabled .Values.ldap.enabled .Values.proxyAuth.enabled))) 1 }}
 {{- fail "enable one of sso, ldap and proxyAuth" }}
 {{- end }}

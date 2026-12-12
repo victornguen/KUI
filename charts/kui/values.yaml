@@ -111,6 +111,25 @@ access:
   #   emails: []
   #   emailDomains: []
 
+# Messages per second and consumer lag for the charts, sampled from Kafka (no JMX).
+metrics:
+  disabled: false
+  interval: 30s            # at least 5s
+  history: 120             # samples kept per cluster: 1 hour at 30s
+  # The same numbers for Prometheus at :port/metrics. The Service gets a port
+  # named "metrics" for a ServiceMonitor or scrape config.
+  prometheus:
+    enabled: false
+    port: 9308
+
+# Key and value formats of topics that are not in a Schema Registry: Protobuf
+# or Avro from files (mount them with extraVolumes; relative paths start at
+# /etc/kui), MessagePack, CBOR, numbers, UUID and more. Applies to every cluster.
+serdes: []
+#  - topics: ["telemetry*"]
+#    key: {type: uuid}
+#    value: {type: protobuf, files: [proto/telemetry.proto], message: demo.Reading}
+
 # Hide sensitive data in everything KUI shows: list, search, live tail, export.
 masking:
   # Header names (regular expressions, whole name, ignoring case). A JWT keeps its

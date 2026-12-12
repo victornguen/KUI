@@ -71,6 +71,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- if .Values.metrics.prometheus.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.prometheus.port }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
