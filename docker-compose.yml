@@ -1,6 +1,6 @@
 # Local try-out: a single-node Kafka, a Schema Registry, a Kafka Connect worker,
-# a ksqlDB server and KUI on http://localhost:8080. Heaps are capped so the
-# stack fits in about 2 GB of Docker memory.
+# a ksqlDB server and KUI on http://localhost:8080. JVM heaps are capped: the
+# stack used about 1.2 GB with demo traffic, so 2 GB of Docker memory is enough.
 #   docker compose up --build
 #   ./compose/seed.sh        # optional demo data
 services:

@@ -519,6 +519,16 @@ func Protected(topic string) bool {
 	return strings.HasPrefix(topic, "_") || backingTopic.MatchString(topic)
 }
 
+// Internal tells whether a topic of the cluster is internal: protected by name
+// or by the cluster's protectedTopics.
+func (c *Clusters) Internal(clusterName, topic string) bool {
+	cluster, ok := c.clusters[clusterName]
+	if !ok {
+		return Protected(topic)
+	}
+	return cluster.protected(topic)
+}
+
 // protected adds the cluster's protectedTopics patterns to Protected.
 func (c *cluster) protected(topic string) bool {
 	if Protected(topic) {

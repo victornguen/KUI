@@ -9,7 +9,7 @@ docker compose up -d --build     # Kafka, Schema Registry, Kafka Connect, ksqlDB
 open http://localhost:8080
 ```
 
-The compose setup makes everyone an admin, lets admins run ksqlDB SQL, turns on field masking for `password` and `card`, samples metrics every 10 seconds and serves Prometheus metrics on http://localhost:9308/metrics. It is meant for a try-out only and fits in about 2 GB of Docker memory. The seed script is safe to run again; `docker compose down` starts over.
+The compose setup makes everyone an admin, lets admins run ksqlDB SQL, turns on field masking for `password` and `card`, samples metrics every 10 seconds and serves Prometheus metrics on http://localhost:9308/metrics. It is meant for a try-out only; JVM heaps are capped, and with demo traffic the stack used about 1.2 GB of Docker memory. The seed script is safe to run again; `docker compose down` starts over.
 
 ## Docker against your cluster
 
@@ -20,7 +20,7 @@ docker run --rm -p 8080:8080 \
   docker.io/notnu11/kui:latest
 ```
 
-Add `-e KUI_SCHEMA_REGISTRY_URL=…`, `-e KUI_CONNECT_URL=…` and `-e KUI_KSQLDB_URL=…` for those features. For TLS, SASL, several clusters, a login or roles, mount a config file: see [[Configuration]].
+Add `-e KUI_SCHEMA_REGISTRY_URL=…`, `-e KUI_CONNECT_URL=…` and (after v0.3.2) `-e KUI_KSQLDB_URL=…` for those features. For TLS, SASL, several clusters, a login or roles, mount a config file: see [[Configuration]].
 
 ## Kubernetes
 
