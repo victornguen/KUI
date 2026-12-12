@@ -49,8 +49,17 @@ func TestProxyAuth(t *testing.T) {
 		"headers from an untrusted address are ignored")
 	assert.Equal(t, http.StatusUnauthorized, request("10.1.2.3:5555", nil).Code, "no user header")
 
-	r := httptest.NewRequest(http.MethodGet, "/auth/logout", nil)
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	r.RemoteAddr = "10.1.2.3:5555"
+	r.Header.Set("X-Forwarded-Email", "mallory@example.com")
+	r.Header.Add("X-Forwarded-Groups", "kafka-admins")
+	r.Header.Add("X-Forwarded-Groups", "devs")
 	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, r)
+	assert.Equal(t, http.StatusUnauthorized, recorder.Code, "a header the client sent and the proxy appended to")
+
+	r = httptest.NewRequest(http.MethodGet, "/auth/logout", nil)
+	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, r)
 	assert.Equal(t, "https://auth.example.com/logout", recorder.Header().Get("Location"))
 

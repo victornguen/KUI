@@ -85,11 +85,12 @@ ldap:
 
 # Login by a reverse proxy in front of KUI (oauth2-proxy, Authelia, Pomerium, ...)
 # that passes the user in headers, instead of sso or ldap. Headers count only on
-# connections from trustedProxies.
+# connections from trustedProxies. The proxy must set or strip each configured
+# header on every request, or clients could send their own groups.
 proxyAuth:
   enabled: false
   userHeader: X-Forwarded-Email     # Authelia: Remote-User
-  groupsHeader: X-Forwarded-Groups  # comma-separated; Authelia: Remote-Groups
+  groupsHeader: ""                  # comma-separated, e.g. X-Forwarded-Groups; Authelia: Remote-Groups
   nameHeader: ""
   trustedProxies: []                # e.g. [127.0.0.1/32] for a sidecar, or the proxy's pod CIDR
   logoutURL: ""                     # e.g. /oauth2/sign_out

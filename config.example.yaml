@@ -60,7 +60,8 @@ auth:
   #   trustEmail: false                     # let rules match the mail attribute
   #   allowedGroups: [kafka-users]
   # Or a reverse proxy that logs users in and passes them in headers; the
-  # headers count only on connections from trustedProxies.
+  # headers count only on connections from trustedProxies, and the proxy must
+  # set or strip each of them on every request.
   # proxy:
   #   userHeader: X-Forwarded-Email       # Authelia: Remote-User
   #   groupsHeader: X-Forwarded-Groups    # comma-separated

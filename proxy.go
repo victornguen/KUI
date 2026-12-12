@@ -11,7 +11,9 @@ import (
 
 // ProxyConfig trusts a reverse proxy that logs users in (oauth2-proxy,
 // Authelia, Pomerium, ...) and passes who they are in headers. Headers count
-// only on connections from trustedProxies, else anyone could send them.
+// only on connections from trustedProxies, else anyone could send them. The
+// proxy must set or strip every configured header on every request: a groups
+// header passed through from the client would let users pick their groups.
 type ProxyConfig struct {
 	UserHeader string `yaml:"userHeader"` // e.g. X-Forwarded-Email or Remote-User; required
 	// GroupsHeader: comma-separated groups, e.g. X-Forwarded-Groups or Remote-Groups.
@@ -69,6 +71,12 @@ func (p *proxyAuth) identity(r *http.Request) (identity, string, bool) {
 	user := strings.TrimSpace(r.Header.Get(p.config.UserHeader))
 	if !trusted || user == "" {
 		return identity{}, "", false
+	}
+	// Two values mean the proxy appended to a header the client sent.
+	for _, name := range []string{p.config.UserHeader, p.config.GroupsHeader, p.config.NameHeader} {
+		if name != "" && len(r.Header.Values(name)) > 1 {
+			return identity{}, "", false
+		}
 	}
 	result := identity{verified: true}
 	if strings.Contains(user, "@") {
