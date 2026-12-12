@@ -11,6 +11,7 @@ import (
 
 func (a *api) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/overview", a.overview)
+	mux.HandleFunc("GET /api/v1/clusters/{cluster}/metrics", a.clusterMetrics)
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/brokers/{broker}/config", a.brokerConfig)
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics/{topic}", a.topicDetail)
 	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics", a.write(RoleAdmin, a.createTopic))

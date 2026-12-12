@@ -73,9 +73,11 @@ type cluster struct {
 	// protectedTopics are glob patterns from the config.
 	protectedTopics []string
 	serdes          *serde.Set
-	options         []kgo.Opt
-	client          *kgo.Client
-	admin           *kadm.Client
+	// history is set when metrics sampling is on.
+	history *history
+	options []kgo.Opt
+	client  *kgo.Client
+	admin   *kadm.Client
 }
 
 // Clusters holds long-lived clients of the configured clusters. The

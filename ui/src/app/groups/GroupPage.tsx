@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { deleteGroup, fetchGroup } from '../api/kafka-api';
+import { MetricChart } from '../cluster/MetricChart';
 import type { GroupOffset } from '../api/schemas';
 import { useCluster } from '../cluster/useCluster';
 import { ResetOffsetsModal } from './ResetOffsetsModal';
@@ -93,6 +94,7 @@ export function GroupPage() {
           <Descriptions.Item label="Coordinator">broker {data.coordinator}</Descriptions.Item>
         </Descriptions>
       )}
+      <MetricChart cluster={cluster} kind="group" name={group} />
       <Typography.Title level={5}>Offsets</Typography.Title>
       <Table<GroupOffset>
         rowKey={(offset) => `${offset.topic}:${String(offset.partition)}`}

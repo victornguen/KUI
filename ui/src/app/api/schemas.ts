@@ -242,3 +242,18 @@ export const scramUserSchema = z.object({
 });
 export type ScramUser = z.infer<typeof scramUserSchema>;
 export const scramUsersSchema = z.object({ items: list(scramUserSchema) }).transform((body) => body.items);
+
+const seriesSchema = z.object({ name: z.string(), values: z.array(z.number()) });
+export type Series = z.infer<typeof seriesSchema>;
+
+/** Sampled history: messages per second and consumer lag. */
+export const metricsSchema = z.object({
+  enabled: z.boolean(),
+  intervalSeconds: z.number().optional(),
+  times: z.array(z.number()),
+  messagesPerSecond: z.array(z.number()),
+  topics: z.array(seriesSchema),
+  groups: z.array(seriesSchema),
+  topicRates: z.record(z.string(), z.number()).default({}),
+});
+export type Metrics = z.infer<typeof metricsSchema>;

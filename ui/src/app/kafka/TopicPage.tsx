@@ -30,6 +30,7 @@ import { formatBytes } from '@/shared/format/bytes';
 import { alterTopicConfig, deleteTopic, fetchTopic, fetchTopics, purgeTopic, setPartitions } from '../api/kafka-api';
 import type { ConfigEntry, Topic } from '../api/schemas';
 import { ConfigTable } from '../cluster/ConfigTable';
+import { MetricChart } from '../cluster/MetricChart';
 import { useCluster } from '../cluster/useCluster';
 import { GroupState, Lag } from '../groups/state';
 import { CopyMessageModal } from './CopyMessageModal';
@@ -251,6 +252,11 @@ export function TopicPage() {
                 onCopy={setCopying}
               />
             ),
+          },
+          {
+            key: 'activity',
+            label: 'Activity',
+            children: <MetricChart cluster={cluster} kind="topic" name={topic} />,
           },
           {
             key: 'partitions',

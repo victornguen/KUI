@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -233,4 +234,20 @@ func TestAccess(t *testing.T) {
 	assert.Equal(t, map[string]string{"dev-1": "producer", "prod": "producer"},
 		access.resolve(identity{email: "a@example.com", verified: false, groups: []string{"devs"}}), "unverified emails do not count")
 	assert.Equal(t, map[string]string{"dev-1": "viewer", "prod": "viewer"}, access.resolve(identity{}))
+}
+
+func TestTopSeries(t *testing.T) {
+	all := map[string][]float64{}
+	for index := range 12 {
+		all["t"+strconv.Itoa(index)] = []float64{0, float64(index)}
+	}
+	all["idle"] = []float64{0, 0}
+	top := topOf(all, "t0", byLast)
+	require.Len(t, top, topSeries+1)
+	assert.Equal(t, "t11", top[0].Name)
+	assert.Equal(t, "t0", top[topSeries].Name)
+	assert.Len(t, topOf(all, "missing", byLast), topSeries)
+	assert.Equal(t, "idle", topOf(map[string][]float64{"idle": {0, 0}, "busy": {0, 1}}, "idle", byTotal)[1].Name)
+	assert.Len(t, topOf(map[string][]float64{"idle": {0, 0}}, "", byTotal), 0)
+	assert.Equal(t, `a\"b\\c\n`, escapeLabel("a\"b\\c\n"))
 }

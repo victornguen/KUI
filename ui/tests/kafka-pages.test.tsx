@@ -158,6 +158,24 @@ const results: Record<string, unknown> = {
     items: [{ user: 'billing', mechanisms: [{ mechanism: 'SCRAM-SHA-512', iterations: 8192 }] }],
   },
   '/api/v1/query/check': { error: { position: 3, message: 'unclosed quote' } },
+  '/api/v1/clusters/local/overview': {
+    id: 'demo-cluster',
+    controller: 1,
+    brokers: [{ id: 1, host: 'kafka', port: 9092, controller: true, size: 1024, leaders: 4, replicas: 4 }],
+    topics: 2,
+    partitions: 4,
+    underReplicated: 0,
+    offline: 0,
+  },
+  '/api/v1/clusters/local/metrics': {
+    enabled: true,
+    intervalSeconds: 30,
+    times: [1767261600000, 1767261630000, 1767261660000],
+    messagesPerSecond: [1, 4.5, 2],
+    topics: [{ name: 'demo_topic', values: [1, 4.5, 2] }],
+    groups: [{ name: 'billing', values: [10, 20, 35] }],
+    topicRates: { demo_topic: 2 },
+  },
 };
 
 function renderAt(path: string) {
@@ -203,6 +221,15 @@ function requested(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>, path: stri
 describe('Kafka pages', { timeout: 30000 }, () => {
   afterEach(() => {
     results['/api/v1/clusters'] = CLUSTERS;
+  });
+
+  it('charts messages per second and consumer lag on the overview', async () => {
+    renderAt('/clusters/local/overview');
+
+    expect(await screen.findByRole('img', { name: 'Messages produced per second in the cluster' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'billing' })).toBeInTheDocument();
+    expect(screen.getByText('35')).toBeInTheDocument();
+    expect(screen.getAllByText('2/s').length).toBeGreaterThan(0);
   });
 
   it('lists topics with the approximate message count', async () => {

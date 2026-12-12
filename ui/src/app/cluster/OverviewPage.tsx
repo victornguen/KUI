@@ -2,11 +2,14 @@ import { CrownOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Card, Col, Drawer, Row, Space, Statistic, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import { formatBytes } from '@/shared/format/bytes';
+import { formatCount, formatRate } from '@/shared/format/number';
+import { LineChart, Sparkline } from '@/shared/ui/LineChart';
 
-import { fetchBrokerConfig, fetchOverview } from '../api/kafka-api';
-import type { Broker } from '../api/schemas';
+import { fetchBrokerConfig, fetchMetrics, fetchOverview } from '../api/kafka-api';
+import type { Broker, Series } from '../api/schemas';
 import { ConfigTable } from './ConfigTable';
 import { useCluster } from './useCluster';
 
@@ -23,6 +26,107 @@ function BrokerConfig({ cluster, broker, onClose }: { cluster: string; broker: n
       <ConfigTable items={config.data ?? []} loading={config.isLoading} />
     </Drawer>
   );
+}
+
+function SeriesTable({
+  title,
+  items,
+  unit,
+  link,
+  format,
+}: {
+  title: string;
+  items: Series[];
+  unit: string;
+  link: (name: string) => string;
+  format: (value: number) => string;
+}) {
+  return (
+    <Card size="small" title={title}>
+      <Table<Series>
+        rowKey="name"
+        size="small"
+        pagination={false}
+        dataSource={items}
+        locale={{ emptyText: 'Nothing yet' }}
+        columns={[
+          { title: 'Name', dataIndex: 'name', render: (name: string) => <Link to={link(name)}>{name}</Link> },
+          {
+            title: 'Trend',
+            render: (_: unknown, item) => <Sparkline values={item.values} ariaLabel={`${item.name} trend`} />,
+          },
+          {
+            title: unit,
+            align: 'right',
+            render: (_: unknown, item) => format(item.values[item.values.length - 1] ?? 0),
+          },
+        ]}
+      />
+    </Card>
+  );
+}
+
+/** Messages per second and consumer lag from the sampler, without JMX. */
+function Activity({ cluster }: { cluster: string }) {
+  const metrics = useQuery({
+    queryKey: ['metrics', cluster],
+    queryFn: () => fetchMetrics(cluster),
+    refetchInterval: 30_000,
+  });
+  const data = metrics.data;
+  if (!data?.enabled) return null;
+  if (data.times.length < 2) {
+    return (
+      <Typography.Text type="secondary">
+        Collecting activity: charts appear after two samples ({String(data.intervalSeconds ?? 30)} s apart).
+      </Typography.Text>
+    );
+  }
+  const latest = data.messagesPerSecond[data.messagesPerSecond.length - 1] ?? 0;
+  return (
+    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+      <Card
+        size="small"
+        title="Messages produced per second"
+        extra={<Typography.Text strong>{formatRate(latest)}</Typography.Text>}
+      >
+        <LineChart
+          times={data.times}
+          values={data.messagesPerSecond}
+          format={formatRate}
+          ariaLabel="Messages produced per second in the cluster"
+        />
+      </Card>
+      <Row gutter={16}>
+        <Col span={12}>
+          <SeriesTable
+            title="Busiest topics"
+            unit="Now"
+            items={data.topics}
+            format={formatRate}
+            link={(name) => `/clusters/${encodeURIComponent(cluster)}/topics/${encodeURIComponent(name)}`}
+          />
+        </Col>
+        <Col span={12}>
+          <SeriesTable
+            title="Largest consumer lag"
+            unit="Lag"
+            items={data.groups}
+            format={formatCount}
+            link={(name) => `/clusters/${encodeURIComponent(cluster)}/groups/${encodeURIComponent(name)}`}
+          />
+        </Col>
+      </Row>
+    </Space>
+  );
+}
+
+/** How unevenly partition leadership is spread: 0% is even. */
+function leaderSkew(brokers: Broker[]): number {
+  if (brokers.length < 2) return 0;
+  const leaders = brokers.map((broker) => broker.leaders);
+  const average = leaders.reduce((sum, value) => sum + value, 0) / brokers.length;
+  return average > 0 ? Math.round(((Math.max(...leaders) - average) / average) * 100) : 0;
 }
 
 export function OverviewPage() {
@@ -80,7 +184,11 @@ export function OverviewPage() {
           </Card>
         </Col>
       </Row>
-      {data && <Typography.Text type="secondary">Cluster ID {data.id}</Typography.Text>}
+      {data && (
+        <Typography.Text type="secondary">
+          Cluster ID {data.id} · leader skew {String(leaderSkew(data.brokers))}%
+        </Typography.Text>
+      )}
       <Table<Broker>
         rowKey="id"
         size="small"
@@ -121,6 +229,7 @@ export function OverviewPage() {
           },
         ]}
       />
+      <Activity cluster={cluster} />
       {broker !== null && (
         <BrokerConfig
           cluster={cluster}

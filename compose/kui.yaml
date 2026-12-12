@@ -11,3 +11,9 @@ serdes:
   - topics: [sensor-stats]
     key: { type: int64 }
     value: { type: msgpack }
+
+# Charts sample offsets and lag every 10 s here (30 s by default); Prometheus
+# can scrape http://localhost:9308/metrics.
+metrics:
+  interval: 10s
+  prometheusListen: ":9308"

@@ -34,7 +34,8 @@ type Config struct {
 	Access    AccessConfig          `yaml:"access"`
 	Masking   kafka.MaskingConfig   `yaml:"masking"`
 	// Serdes apply to every cluster, after the cluster's own serdes.
-	Serdes []serde.Config `yaml:"serdes"`
+	Serdes  []serde.Config `yaml:"serdes"`
+	Metrics MetricsConfig  `yaml:"metrics"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -78,6 +79,16 @@ func loadConfig(path string) (Config, error) {
 		}
 	}
 	config.Listen = cmpOr(os.Getenv("KUI_LISTEN"), config.Listen)
+	config.Metrics.PrometheusListen = cmpOr(os.Getenv("KUI_METRICS_LISTEN"), config.Metrics.PrometheusListen)
+	if config.Metrics.Interval == 0 {
+		config.Metrics.Interval = 30 * time.Second
+	}
+	if config.Metrics.History == 0 {
+		config.Metrics.History = 120
+	}
+	if config.Metrics.Interval < 5*time.Second || config.Metrics.History < 2 || config.Metrics.History > 10_000 {
+		return config, errors.New("metrics: interval must be at least 5s and history between 2 and 10000")
+	}
 	config.Access.DefaultRole = cmpOr(os.Getenv("KUI_DEFAULT_ROLE"), config.Access.DefaultRole)
 	config.StaticDir = cmpOr(os.Getenv("KUI_STATIC_DIR"), config.StaticDir)
 	if len(config.Clusters) == 0 {
@@ -168,6 +179,19 @@ func run(configPath string, logger *slog.Logger) error {
 	}
 	if auth.access, err = newAccess(config.Access, clusters.Names(), auth.enabled()); err != nil {
 		return err
+	}
+
+	if !config.Metrics.Disabled {
+		clusters.StartSampling(ctx, config.Metrics.Interval, config.Metrics.History)
+		if config.Metrics.PrometheusListen != "" {
+			metricsServer := &http.Server{Addr: config.Metrics.PrometheusListen, Handler: prometheusMux(clusters), ReadHeaderTimeout: 10 * time.Second}
+			go func() {
+				if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					logger.Error("prometheus endpoint stopped", slog.Any("error", err))
+				}
+			}()
+			defer func() { _ = metricsServer.Close() }()
+		}
 	}
 
 	mux := http.NewServeMux()

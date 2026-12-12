@@ -49,6 +49,7 @@ services:
     build: .
     ports:
       - "8080:8080"
+      - "9308:9308" # Prometheus metrics
     environment:
       KUI_BROKERS: kafka:9092
       KUI_CLUSTER_NAME: local

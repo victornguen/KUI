@@ -14,6 +14,7 @@ import {
   groupsSchema,
   kafkaMessagesSchema,
   meSchema,
+  metricsSchema,
   overviewSchema,
   pluginsSchema,
   producedSchema,
@@ -251,4 +252,13 @@ export function setScramPassword(cluster: string, user: string, body: { mechanis
 
 export function deleteScramUser(cluster: string, user: string) {
   return apiRequest(`${securityPath(cluster)}/users/${enc(user)}`, done, { method: 'DELETE' });
+}
+
+/** Sampled metrics of the cluster; topic and group add their series. */
+export function fetchMetrics(cluster: string, only: { topic?: string; group?: string } = {}) {
+  const params = new URLSearchParams();
+  if (only.topic) params.set('topic', only.topic);
+  if (only.group) params.set('group', only.group);
+  const query = params.toString();
+  return apiRequest(`${clusterPath(cluster)}/metrics${query ? `?${query}` : ''}`, metricsSchema);
 }

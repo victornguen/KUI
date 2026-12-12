@@ -5,8 +5,9 @@ import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 
 import { formatBytes } from '@/shared/format/bytes';
+import { formatRate } from '@/shared/format/number';
 
-import { fetchTopics } from '../api/kafka-api';
+import { fetchMetrics, fetchTopics } from '../api/kafka-api';
 import type { Topic } from '../api/schemas';
 import { useCluster } from '../cluster/useCluster';
 import { CreateTopicModal } from './CreateTopicModal';
@@ -22,6 +23,13 @@ export function TopicsPage() {
   const showInternal = params.get('internal') === '1';
   const [isCreating, setIsCreating] = useState(false);
   const topics = useQuery({ queryKey: ['topics', cluster], queryFn: () => fetchTopics(cluster) });
+  const metrics = useQuery({
+    queryKey: ['metrics', cluster],
+    queryFn: () => fetchMetrics(cluster),
+    refetchInterval: 30_000,
+  });
+  const rates = metrics.data?.enabled && metrics.data.times.length > 0 ? metrics.data.topicRates : null;
+  const rateOf = (topic: Topic) => rates?.[topic.name] ?? 0;
   const visibleTopics = (topics.data ?? []).filter(
     (topic) => (showInternal || !topic.internal) && topic.name.toLowerCase().includes(search.trim().toLowerCase())
   );
@@ -114,6 +122,16 @@ export function TopicsPage() {
             sorter: (a, b) => messageCount(a) - messageCount(b),
             render: (_: unknown, topic) => messageCount(topic).toLocaleString(),
           },
+          ...(rates
+            ? [
+                {
+                  title: 'Msg/s',
+                  align: 'right' as const,
+                  sorter: (a: Topic, b: Topic) => rateOf(a) - rateOf(b),
+                  render: (_: unknown, topic: Topic) => formatRate(rateOf(topic)),
+                },
+              ]
+            : []),
           {
             title: 'Size',
             align: 'right',
