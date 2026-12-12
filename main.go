@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -149,10 +151,32 @@ func main() {
 	configPath := flag.String("config", os.Getenv("KUI_CONFIG"), "path to the YAML config (env KUI_CONFIG)")
 	flag.Parse()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if limit := memoryLimit(os.Getenv("GOMEMLIMIT"), "/sys/fs/cgroup/memory.max"); limit > 0 {
+		debug.SetMemoryLimit(limit)
+		logger.Info("memory limit from the container", slog.Int64("bytes", limit))
+	}
 	if err := run(*configPath, logger); err != nil {
 		logger.Error("kui stopped", slog.Any("error", err))
 		os.Exit(1)
 	}
+}
+
+// memoryLimit is 80% of the container's cgroup v2 memory limit, so the garbage
+// collector works harder before the kernel kills the process. 0 when
+// GOMEMLIMIT is set or there is no limit.
+func memoryLimit(env, cgroupFile string) int64 {
+	if env != "" {
+		return 0
+	}
+	data, err := os.ReadFile(cgroupFile)
+	if err != nil {
+		return 0
+	}
+	limit, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil || limit <= 0 {
+		return 0 // "max" means no limit
+	}
+	return limit / 5 * 4
 }
 
 func run(configPath string, logger *slog.Logger) error {

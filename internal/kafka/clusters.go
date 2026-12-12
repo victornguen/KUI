@@ -296,9 +296,20 @@ func (c *Clusters) Read(ctx context.Context, name string, query Query) (ReadResu
 
 // scan reads partition spans with a group-less client. visit=false stops
 // reading. done=false: the context expired before the spans were read.
+// scanSlots bounds the reads running at once across all clusters: each one
+// holds up to a fetch of decompressed batches, and searches can be deep.
+// ponytail: a fixed 4, make it a setting if big servers need more.
+var scanSlots = make(chan struct{}, 4)
+
 func (c *cluster) scan(ctx context.Context, topic string, spans map[int32]Span, visit func(Record) bool) (bool, error) {
 	if len(spans) == 0 {
 		return true, nil
+	}
+	select {
+	case scanSlots <- struct{}{}:
+		defer func() { <-scanSlots }()
+	case <-ctx.Done():
+		return false, ctx.Err()
 	}
 	offsets := make(map[int32]kgo.Offset, len(spans))
 	stops := make(map[int32]int64, len(spans))
@@ -307,7 +318,7 @@ func (c *cluster) scan(ctx context.Context, topic string, spans map[int32]Span, 
 		stops[id] = span.Stop
 	}
 	options := append(slices.Clone(c.options), kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: offsets}))
-	consumer, err := kgo.NewClient(options...)
+	consumer, err := kgo.NewClient(append(options, readerLimits...)...)
 	if err != nil {
 		return false, err
 	}
@@ -334,6 +345,10 @@ func (c *cluster) scan(ctx context.Context, topic string, spans map[int32]Span, 
 	}
 	return stopped || len(stops) == 0, nil
 }
+
+// readerLimits keep the memory of one read or tail small: the defaults let a
+// client buffer 50 MiB per fetch, too much for many people searching at once.
+var readerLimits = []kgo.Opt{kgo.FetchMaxBytes(4 << 20), kgo.FetchMaxPartitionBytes(512 << 10), kgo.MaxConcurrentFetches(1)}
 
 // Message is a record to produce. A nil Partition lets the key pick it.
 type Message struct {
@@ -696,7 +711,7 @@ func (c *Clusters) Tail(ctx context.Context, name, topic string, partition int32
 		}
 		options = append(options, kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: {partition: kgo.NewOffset().AtEnd()}}))
 	}
-	consumer, err := kgo.NewClient(options...)
+	consumer, err := kgo.NewClient(append(options, readerLimits...)...)
 	if err != nil {
 		return nil, nil, err
 	}

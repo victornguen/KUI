@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -250,4 +251,17 @@ func TestTopSeries(t *testing.T) {
 	assert.Equal(t, "idle", topOf(map[string][]float64{"idle": {0, 0}, "busy": {0, 1}}, "idle", byTotal)[1].Name)
 	assert.Len(t, topOf(map[string][]float64{"idle": {0, 0}}, "", byTotal), 0)
 	assert.Equal(t, `a\"b\\c\n`, escapeLabel("a\"b\\c\n"))
+}
+
+func TestMemoryLimit(t *testing.T) {
+	dir := t.TempDir()
+	write := func(content string) string {
+		path := filepath.Join(dir, "memory.max")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	assert.Equal(t, int64(400), memoryLimit("", write("500\n")))
+	assert.Zero(t, memoryLimit("", write("max\n")))
+	assert.Zero(t, memoryLimit("256MiB", write("500\n")))
+	assert.Zero(t, memoryLimit("", filepath.Join(dir, "missing")))
 }
