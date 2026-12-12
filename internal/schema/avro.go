@@ -26,6 +26,12 @@ import (
 const (
 	maxAvroDepth = 64
 	maxAvroItems = 1 << 20
+	// maxAvroOutput bounds decoded JSON: records of null fields take no
+	// bytes, so a small payload could otherwise expand without limit.
+	maxAvroOutput = 16 << 20
+	// maxAvroSteps bounds the encoder's work: trying union branches of
+	// nested unions would otherwise grow exponentially.
+	maxAvroSteps = 200_000
 )
 
 type avroReader struct {
@@ -82,6 +88,9 @@ func (r *avroReader) float(value float64, bits int) {
 func (r *avroReader) value(schema avro.Schema, depth int) error {
 	if depth > maxAvroDepth {
 		return errors.New("nested too deep")
+	}
+	if r.out.Len() > maxAvroOutput {
+		return errors.New("decoded data is too large")
 	}
 	if ref, ok := schema.(*avro.RefSchema); ok {
 		schema = ref.Schema()
@@ -310,13 +319,12 @@ func jsonToAvro(schema avro.Schema, data []byte) ([]byte, error) {
 	if decoder.More() {
 		return nil, errors.New("not valid JSON: more than one value")
 	}
-	var out []byte
-	out, err := writeAvro(out, schema, value, 0)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return (&avroWriter{}).write(nil, schema, value, 0)
 }
+
+type avroWriter struct{ steps int }
+
+var errTooComplex = errors.New(`too complex to encode: name union branches as {"<type>": value}`)
 
 // pathError prefixes errors with the JSON path of the value.
 func pathError(path string, err error) error {
@@ -334,9 +342,12 @@ type avroPathError struct {
 
 func (e *avroPathError) Error() string { return e.path + ": " + e.err.Error() }
 
-func writeAvro(out []byte, schema avro.Schema, value any, depth int) ([]byte, error) {
+func (w *avroWriter) write(out []byte, schema avro.Schema, value any, depth int) ([]byte, error) {
 	if depth > maxAvroDepth {
 		return nil, errors.New("nested too deep")
+	}
+	if w.steps++; w.steps > maxAvroSteps {
+		return nil, errTooComplex
 	}
 	if ref, ok := schema.(*avro.RefSchema); ok {
 		schema = ref.Schema()
@@ -405,7 +416,7 @@ func writeAvro(out []byte, schema avro.Schema, value any, depth int) ([]byte, er
 		}
 		return nil, fmt.Errorf("%q is not one of %v", text, schema.(*avro.EnumSchema).Symbols())
 	case avro.Union:
-		return writeUnion(out, schema.(*avro.UnionSchema), value, depth)
+		return w.union(out, schema.(*avro.UnionSchema), value, depth)
 	case avro.Record:
 		object, ok := value.(map[string]any)
 		if !ok {
@@ -423,7 +434,7 @@ func writeAvro(out []byte, schema avro.Schema, value any, depth int) ([]byte, er
 				item = defaultJSON(field.Default())
 			}
 			var err error
-			if out, err = writeAvro(out, field.Type(), item, depth+1); err != nil {
+			if out, err = w.write(out, field.Type(), item, depth+1); err != nil {
 				return nil, pathError(field.Name(), err)
 			}
 		}
@@ -442,7 +453,7 @@ func writeAvro(out []byte, schema avro.Schema, value any, depth int) ([]byte, er
 			out = binary.AppendVarint(out, int64(len(items)))
 			for index, item := range items {
 				var err error
-				if out, err = writeAvro(out, schema.(*avro.ArraySchema).Items(), item, depth+1); err != nil {
+				if out, err = w.write(out, schema.(*avro.ArraySchema).Items(), item, depth+1); err != nil {
 					return nil, pathError(strconv.Itoa(index), err)
 				}
 			}
@@ -458,7 +469,7 @@ func writeAvro(out []byte, schema avro.Schema, value any, depth int) ([]byte, er
 			for key, item := range object {
 				out = append(binary.AppendVarint(out, int64(len(key))), key...)
 				var err error
-				if out, err = writeAvro(out, schema.(*avro.MapSchema).Values(), item, depth+1); err != nil {
+				if out, err = w.write(out, schema.(*avro.MapSchema).Values(), item, depth+1); err != nil {
 					return nil, pathError(key, err)
 				}
 			}
@@ -470,13 +481,13 @@ func writeAvro(out []byte, schema avro.Schema, value any, depth int) ([]byte, er
 
 // writeUnion takes the plain value, or the Avro JSON form {"<branch>": value}
 // when the object's only key names a branch.
-func writeUnion(out []byte, union *avro.UnionSchema, value any, depth int) ([]byte, error) {
+func (w *avroWriter) union(out []byte, union *avro.UnionSchema, value any, depth int) ([]byte, error) {
 	types := union.Types()
 	if object, ok := value.(map[string]any); ok && len(object) == 1 {
 		for key, inner := range object {
 			for index, branch := range types {
 				if branchName(branch) == key || shortName(branch) == key {
-					if encoded, err := writeAvro(binary.AppendVarint(out, int64(index)), branch, inner, depth+1); err == nil {
+					if encoded, err := w.write(binary.AppendVarint(out, int64(index)), branch, inner, depth+1); err == nil {
 						return encoded, nil
 					}
 				}
@@ -485,9 +496,12 @@ func writeUnion(out []byte, union *avro.UnionSchema, value any, depth int) ([]by
 	}
 	var firstErr error
 	for index, branch := range types {
-		encoded, err := writeAvro(binary.AppendVarint(out, int64(index)), branch, value, depth+1)
+		encoded, err := w.write(binary.AppendVarint(out, int64(index)), branch, value, depth+1)
 		if err == nil {
 			return encoded, nil
+		}
+		if errors.Is(err, errTooComplex) {
+			return nil, err
 		}
 		if firstErr == nil && (value == nil) == (branch.Type() == avro.Null) {
 			firstErr = err
@@ -687,3 +701,9 @@ func defaultJSON(value any) any {
 	}
 	return value
 }
+
+// AvroToJSON decodes Avro binary data (no header) to JSON in schema order.
+func AvroToJSON(schema avro.Schema, data []byte) ([]byte, error) { return avroToJSON(schema, data) }
+
+// JSONToAvro encodes JSON with an Avro schema to Avro binary data.
+func JSONToAvro(schema avro.Schema, data []byte) ([]byte, error) { return jsonToAvro(schema, data) }

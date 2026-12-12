@@ -2,6 +2,7 @@ package schema
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -95,5 +96,45 @@ func TestAvroErrors(t *testing.T) {
 	}
 	if !json.Valid([]byte(`[null,null]`)) {
 		t.Fatal()
+	}
+}
+
+func TestAvroLimits(t *testing.T) {
+	// Each level is a union of two records holding the next level: trying
+	// branches doubles the work per level.
+	// Later levels name the earlier records, so the text stays linear.
+	schemaText := `"long"`
+	value := `1`
+	var definitions []string
+	for level := range 30 {
+		name := "L" + strconv.Itoa(level)
+		definitions = append(definitions,
+			`{"type":"record","name":"`+name+`a","fields":[{"name":"v","type":`+schemaText+`}]}`,
+			`{"type":"record","name":"`+name+`b","fields":[{"name":"v","type":`+schemaText+`}]}`)
+		schemaText = `["` + name + `a","` + name + `b"]`
+		value = `{"v":` + value + `}`
+	}
+	schemaText = `[` + strings.Join(definitions, ",") + `]`
+	// The union of all definitions; the top level is the last pair.
+	all := avro.MustParse(schemaText).(*avro.UnionSchema).Types()
+	deep, err := avro.NewUnionSchema([]avro.Schema{all[len(all)-2], all[len(all)-1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jsonToAvro(deep, []byte(strings.Replace(value, "1", `"x"`, 1))); err == nil || !strings.Contains(err.Error(), "too complex") {
+		t.Fatalf("nested unions: %v", err)
+	}
+	if _, err := jsonToAvro(deep, []byte(value)); err != nil {
+		t.Fatalf("a fitting value: %v", err)
+	}
+
+	// Records of nulls take no bytes but many characters of JSON.
+	var fields []string
+	for index := range 200 {
+		fields = append(fields, `{"name":"f`+strconv.Itoa(index)+`","type":"null"}`)
+	}
+	wide := avro.MustParse(`{"type":"array","items":{"type":"record","name":"N","fields":[` + strings.Join(fields, ",") + `]}}`)
+	if _, err := avroToJSON(wide, []byte{0xfe, 0xff, 0x7f, 0}); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("wide nulls: %v", err)
 	}
 }
