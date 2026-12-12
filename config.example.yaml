@@ -30,9 +30,17 @@ clusters:
       keyFile: /etc/kui/certs/tls.key
       insecureSkipVerify: false
     sasl:
-      mechanism: SCRAM-SHA-512 # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512
+      mechanism: SCRAM-SHA-512 # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512 | AWS_MSK_IAM | OAUTHBEARER
       username: kui
       password: ${KAFKA_PASSWORD}
+      # AWS_MSK_IAM takes credentials from the AWS default chain: AWS_* variables,
+      # a profile, IRSA on EKS or the instance role (with tls.enabled: true, port 9098).
+      # OAUTHBEARER gets tokens with the OAuth client credentials grant:
+      # oauth:
+      #   tokenURL: https://idp.example.com/oauth2/token
+      #   clientID: kui
+      #   clientSecret: ${KAFKA_OAUTH_CLIENT_SECRET}
+      #   scopes: [kafka]
 
 # Optional login, one of: OpenID Connect SSO, an LDAP form, or a trusted
 # reverse proxy. Without one the UI is open.

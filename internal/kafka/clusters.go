@@ -15,11 +15,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/sasl"
+	saslaws "github.com/twmb/franz-go/pkg/sasl/aws"
+	"github.com/twmb/franz-go/pkg/sasl/oauth"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
+	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/victornguen/KUI/internal/connect"
 	"github.com/victornguen/KUI/internal/ksql"
@@ -62,11 +68,22 @@ type ClusterConfig struct {
 // TLSConfig enables TLS to the brokers.
 type TLSConfig = tlsconfig.Config
 
-// SASLConfig is SASL authentication: PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512.
+// SASLConfig is SASL authentication: PLAIN, SCRAM-SHA-256, SCRAM-SHA-512,
+// AWS_MSK_IAM (credentials from the AWS default chain: environment, profile,
+// IRSA, instance role) or OAUTHBEARER (OAuth client credentials).
 type SASLConfig struct {
-	Mechanism string `yaml:"mechanism"`
-	Username  string `yaml:"username"`
-	Password  string `yaml:"password"`
+	Mechanism string       `yaml:"mechanism"`
+	Username  string       `yaml:"username"`
+	Password  string       `yaml:"password"`
+	OAuth     *OAuthConfig `yaml:"oauth"`
+}
+
+// OAuthConfig gets OAUTHBEARER tokens with the client credentials grant.
+type OAuthConfig struct {
+	TokenURL     string   `yaml:"tokenURL"`
+	ClientID     string   `yaml:"clientID"`
+	ClientSecret string   `yaml:"clientSecret"`
+	Scopes       []string `yaml:"scopes"`
 }
 
 type cluster struct {
@@ -158,19 +175,55 @@ func clientOptions(config ClusterConfig) ([]kgo.Opt, error) {
 		options = append(options, kgo.DialTLSConfig(tlsConfig))
 	}
 	if config.SASL != nil && config.SASL.Mechanism != "" {
-		auth := config.SASL
-		switch strings.ToUpper(auth.Mechanism) {
-		case "PLAIN":
-			options = append(options, kgo.SASL(plain.Auth{User: auth.Username, Pass: auth.Password}.AsMechanism()))
-		case "SCRAM-SHA-256":
-			options = append(options, kgo.SASL(scram.Auth{User: auth.Username, Pass: auth.Password}.AsSha256Mechanism()))
-		case "SCRAM-SHA-512":
-			options = append(options, kgo.SASL(scram.Auth{User: auth.Username, Pass: auth.Password}.AsSha512Mechanism()))
-		default:
-			return nil, fmt.Errorf("unsupported SASL mechanism %q", auth.Mechanism)
+		mechanism, err := saslMechanism(*config.SASL)
+		if err != nil {
+			return nil, err
 		}
+		options = append(options, kgo.SASL(mechanism))
 	}
 	return options, nil
+}
+
+func saslMechanism(auth SASLConfig) (sasl.Mechanism, error) {
+	switch strings.ToUpper(auth.Mechanism) {
+	case "PLAIN":
+		return plain.Auth{User: auth.Username, Pass: auth.Password}.AsMechanism(), nil
+	case "SCRAM-SHA-256":
+		return scram.Auth{User: auth.Username, Pass: auth.Password}.AsSha256Mechanism(), nil
+	case "SCRAM-SHA-512":
+		return scram.Auth{User: auth.Username, Pass: auth.Password}.AsSha512Mechanism(), nil
+	case "AWS_MSK_IAM":
+		awsConfig, err := awsconfig.LoadDefaultConfig(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("AWS credentials: %w", err)
+		}
+		credentials := aws.NewCredentialsCache(awsConfig.Credentials)
+		return saslaws.ManagedStreamingIAM(func(ctx context.Context) (saslaws.Auth, error) {
+			value, err := credentials.Retrieve(ctx)
+			if err != nil {
+				return saslaws.Auth{}, err
+			}
+			return saslaws.Auth{AccessKey: value.AccessKeyID, SecretKey: value.SecretAccessKey, SessionToken: value.SessionToken}, nil
+		}), nil
+	case "OAUTHBEARER":
+		if auth.OAuth == nil || auth.OAuth.TokenURL == "" || auth.OAuth.ClientID == "" {
+			return nil, errors.New("OAUTHBEARER needs sasl.oauth.tokenURL and clientID")
+		}
+		// The token source caches the token and gets a new one shortly before it expires.
+		tokens := (&clientcredentials.Config{
+			ClientID: auth.OAuth.ClientID, ClientSecret: auth.OAuth.ClientSecret,
+			TokenURL: auth.OAuth.TokenURL, Scopes: auth.OAuth.Scopes,
+		}).TokenSource(context.Background())
+		return oauth.Oauth(func(context.Context) (oauth.Auth, error) {
+			token, err := tokens.Token()
+			if err != nil {
+				return oauth.Auth{}, fmt.Errorf("OAuth token: %w", err)
+			}
+			return oauth.Auth{Token: token.AccessToken}, nil
+		}), nil
+	default:
+		return nil, fmt.Errorf("unsupported SASL mechanism %q", auth.Mechanism)
+	}
 }
 
 // Names returns the configured clusters in configuration order.

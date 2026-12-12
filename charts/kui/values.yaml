@@ -23,9 +23,17 @@ clusters:
     #   keyFile: /etc/kui/certs/tls.key
     #   insecureSkipVerify: false
     # sasl:
-    #   mechanism: SCRAM-SHA-512             # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512
+    #   mechanism: SCRAM-SHA-512             # PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512 | AWS_MSK_IAM | OAUTHBEARER
     #   username: kui
     #   password: ${KAFKA_PASSWORD}
+    #   # AWS_MSK_IAM: credentials from the AWS default chain, e.g. IRSA with
+    #   # serviceAccount.create and its eks.amazonaws.com/role-arn annotation.
+    #   # OAUTHBEARER: client credentials grant.
+    #   oauth:
+    #     tokenURL: https://idp.example.com/oauth2/token
+    #     clientID: kui
+    #     clientSecret: ${KAFKA_OAUTH_CLIENT_SECRET}
+    #     scopes: [kafka]
     # schemaRegistry:                        # decodes Avro, Protobuf, JSON Schema
     #   url: http://schema-registry:8081
     #   username: kui                        # optional basic auth; tls: as above
@@ -171,6 +179,14 @@ resources:
     memory: 64Mi
   limits:
     memory: 512Mi
+
+# A service account for cloud identity, such as IRSA for AWS_MSK_IAM:
+#   annotations: {eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/kui}
+# KUI itself never calls the Kubernetes API.
+serviceAccount:
+  create: false
+  name: ""         # an existing one when create is false
+  annotations: {}
 
 podAnnotations: {}
 podLabels: {}
