@@ -23,7 +23,6 @@ import (
 	"github.com/bufbuild/protocompile"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/hamba/avro/v2"
-	"github.com/hamba/avro/v2/ocf"
 	"github.com/vmihailenco/msgpack/v5"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -47,7 +46,7 @@ type Config struct {
 // Format is one format with its options.
 type Format struct {
 	// Type: string, int32, int64, uint32, uint64, double, uuid, hex, base64,
-	// msgpack, cbor, protobuf, protobuf-raw, avro or avro-embedded.
+	// msgpack, cbor, protobuf, protobuf-raw or avro.
 	Type string `yaml:"type"`
 	// Protobuf: .proto files with their import paths, or a binary
 	// FileDescriptorSet (protoc -o, buf build -o), and the message's full name.
@@ -146,8 +145,6 @@ func build(format Format) (Serde, error) {
 		return cborSerde{}, nil
 	case "protobuf-raw":
 		return protobufRaw{}, nil
-	case "avro-embedded":
-		return avroEmbedded{}, nil
 	case "avro":
 		text := format.Schema
 		if format.SchemaFile != "" {
@@ -475,59 +472,6 @@ func nameOf(parsed avro.Schema) string {
 	}
 	return string(parsed.Type())
 }
-
-// avroEmbedded reads an Avro object container file: the schema is inside.
-type avroEmbedded struct{}
-
-func (avroEmbedded) Name() string { return "avro-embedded" }
-
-// embeddedConfig bounds what one container may allocate.
-var embeddedConfig = avro.Config{MaxByteSliceSize: 1 << 20, MaxSliceAllocSize: 1 << 20}.Freeze()
-
-const maxEmbeddedOutput = 16 << 20
-
-func (avroEmbedded) Decode(data []byte) ([]byte, error) {
-	decoder, err := ocf.NewDecoder(bytes.NewReader(data), ocf.WithDecoderConfig(embeddedConfig))
-	if err != nil {
-		return nil, fmt.Errorf("avro container: %w", err)
-	}
-	// Blocks are decompressed whole: a compressed block could expand without
-	// limit, so only uncompressed containers are read.
-	if codec := string(decoder.Metadata()["avro.codec"]); codec != "" && codec != "null" {
-		return nil, fmt.Errorf("avro container: %s-compressed containers are not shown", codec)
-	}
-	parsed := decoder.Schema()
-	var items []json.RawMessage
-	total := 0
-	for decoder.HasNext() {
-		var raw any
-		if err := decoder.Decode(&raw); err != nil {
-			return nil, fmt.Errorf("avro container: %w", err)
-		}
-		// Re-encode the record to read it in schema order.
-		encoded, err := embeddedConfig.Marshal(parsed, raw)
-		if err != nil {
-			return nil, err
-		}
-		decoded, err := schema.AvroToJSON(parsed, encoded)
-		if err != nil {
-			return nil, err
-		}
-		total += len(decoded)
-		if items = append(items, decoded); len(items) > 10_000 || total > maxEmbeddedOutput {
-			return nil, errors.New("avro container: too many records")
-		}
-	}
-	if err := decoder.Error(); err != nil {
-		return nil, fmt.Errorf("avro container: %w", err)
-	}
-	if len(items) == 1 {
-		return items[0], nil
-	}
-	return json.Marshal(items)
-}
-
-func (avroEmbedded) Encode([]byte) ([]byte, error) { return nil, ErrNotEncodable }
 
 type protobufSerde struct {
 	descriptor protoreflect.MessageDescriptor

@@ -27,7 +27,10 @@ func msgpackToJSON(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-const maxMsgpackDepth = 64
+const (
+	maxMsgpackDepth  = 64
+	maxMsgpackOutput = 16 << 20
+)
 
 type msgpackReader struct {
 	data []byte
@@ -76,6 +79,9 @@ func appendFloat(out []byte, value float64, bits int) []byte {
 func (r *msgpackReader) value(out []byte, depth int) ([]byte, error) {
 	if depth > maxMsgpackDepth {
 		return nil, errors.New("nested too deep")
+	}
+	if len(out) > maxMsgpackOutput {
+		return nil, errors.New("decoded data is too large")
 	}
 	head, err := r.uint(1)
 	if err != nil {
@@ -158,6 +164,13 @@ func (r *msgpackReader) value(out []byte, depth int) ([]byte, error) {
 	return nil, fmt.Errorf("unknown type byte 0x%02x", code)
 }
 
+func (r *msgpackReader) peek() byte {
+	if r.pos >= len(r.data) {
+		return 0xc1 // never used: the next read reports the short data
+	}
+	return r.data[r.pos]
+}
+
 func (r *msgpackReader) text(out []byte, size uint64) ([]byte, error) {
 	chunk, err := r.take(size)
 	if err != nil {
@@ -194,7 +207,12 @@ func (r *msgpackReader) object(out []byte, count uint64, depth int) ([]byte, err
 		if index > 0 {
 			out = append(out, ',')
 		}
-		// JSON keys are strings: other keys are written as their JSON text.
+		// JSON keys are strings: numbers, booleans and null keys are written
+		// as their text. Container keys would nest quoting without end.
+		if code := r.peek(); (code >= 0x80 && code <= 0x9f) || (code >= 0xdc && code <= 0xdf) ||
+			(code >= 0xd4 && code <= 0xd8) || (code >= 0xc7 && code <= 0xc9) {
+			return nil, errors.New("map keys must be strings, numbers, booleans or null")
+		}
 		key, err := r.value(nil, depth+1)
 		if err != nil {
 			return nil, err

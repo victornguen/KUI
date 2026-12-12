@@ -10,7 +10,6 @@ import (
 
 	"github.com/bufbuild/protocompile"
 	"github.com/hamba/avro/v2"
-	"github.com/hamba/avro/v2/ocf"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -118,19 +117,6 @@ func TestAvroFormats(t *testing.T) {
 	const schemaText = `{"type":"record","name":"Point","fields":[{"name":"y","type":"int"},{"name":"x","type":"int"}]}`
 	roundTrip(t, mustBuild(t, Format{Type: "avro", Schema: schemaText}), `{"x":1,"y":2}`, `{"y":2,"x":1}`)
 
-	var container bytes.Buffer
-	encoder, err := ocf.NewEncoder(schemaText, &container)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := encoder.Encode(map[string]any{"y": 5, "x": 6}); err != nil {
-		t.Fatal(err)
-	}
-	_ = encoder.Close()
-	decoded, err := mustBuild(t, Format{Type: "avro-embedded"}).Decode(container.Bytes())
-	if err != nil || string(decoded) != `{"y":5,"x":6}` {
-		t.Fatalf("embedded = %s, %v", decoded, err)
-	}
 	_ = avro.MustParse(schemaText)
 }
 
@@ -172,22 +158,10 @@ func TestMsgpackLimits(t *testing.T) {
 		"deep nesting":                       bytes.Repeat([]byte{0x91}, 100_000),
 		"trailing bytes":                     {0x01, 0x02},
 		"short string":                       {0xa5, 'a'},
+		"nested map keys":                    {0x81, 0x81, 0x81, 0xc0, 0xc0, 0xc0, 0xc0},
 	} {
 		if _, err := serde.Decode(data); err == nil {
 			t.Errorf("%s decoded", name)
 		}
-	}
-}
-
-func TestAvroEmbeddedRefusesCompression(t *testing.T) {
-	var container bytes.Buffer
-	encoder, err := ocf.NewEncoder(`"string"`, &container, ocf.WithCodec(ocf.Deflate))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = encoder.Encode(strings.Repeat("a", 1000))
-	_ = encoder.Close()
-	if _, err := mustBuild(t, Format{Type: "avro-embedded"}).Decode(container.Bytes()); err == nil || !strings.Contains(err.Error(), "deflate") {
-		t.Fatalf("compressed container: %v", err)
 	}
 }
