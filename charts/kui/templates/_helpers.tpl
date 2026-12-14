@@ -52,6 +52,10 @@ metrics:
 serdes:
   {{- toYaml . | nindent 2 }}
 {{- end }}
+{{- with .Values.addons }}
+addons:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 {{- if gt (len (compact (list .Values.sso.enabled .Values.ldap.enabled .Values.proxyAuth.enabled))) 1 }}
 {{- fail "enable one of sso, ldap and proxyAuth" }}
 {{- end }}
@@ -83,5 +87,6 @@ auth:
     allowedGroups: {{ .Values.sso.allowedGroups | toJson }}
     groupsClaim: {{ .Values.sso.groupsClaim | quote }}
     insecureSkipEmailVerified: {{ .Values.sso.insecureSkipEmailVerified }}
+    keepTokens: {{ .Values.sso.keepTokens }}
 {{- end }}
 {{- end }}

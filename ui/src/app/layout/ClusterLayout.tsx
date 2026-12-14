@@ -1,5 +1,6 @@
 import {
   ApartmentOutlined,
+  AppstoreOutlined,
   ClusterOutlined,
   CodeOutlined,
   DatabaseOutlined,
@@ -11,6 +12,7 @@ import {
 import { Layout, Menu, Select } from 'antd';
 import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
+import { useAddons } from '../addons/useAddons';
 import { useCluster, useClusters } from '../cluster/useCluster';
 import styles from './AppLayout.module.css';
 
@@ -30,7 +32,11 @@ export function ClusterLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const base = `/clusters/${encodeURIComponent(cluster)}`;
-  const section = location.pathname.slice(base.length + 1).split('/')[0] ?? '';
+  const [first = '', second = ''] = location.pathname.slice(base.length + 1).split('/');
+  // An addon's menu key is addons/<name>; other sections are their first segment.
+  const section = first === 'addons' ? `addons/${second}` : first;
+  const addons = useAddons(cluster);
+  const allAddons = useAddons();
 
   return (
     <Layout className={styles.body}>
@@ -43,18 +49,27 @@ export function ClusterLayout() {
           suffixIcon={<ApartmentOutlined />}
           options={(clusters.data ?? []).map((item) => ({ value: item.name, label: item.name }))}
           onChange={(next) => {
-            navigate(`/clusters/${encodeURIComponent(next)}/${section || 'topics'}`);
+            const addon = allAddons.find((item) => `addons/${item.name}` === section);
+            const keep = addon ? addon.clusters.length === 0 || addon.clusters.includes(next) : true;
+            navigate(`/clusters/${encodeURIComponent(next)}/${keep && section ? section : 'topics'}`);
           }}
         />
         <Menu
           mode="inline"
           style={{ borderInlineEnd: 'none' }}
           selectedKeys={[section || 'topics']}
-          items={SECTIONS.filter((item) => !('needs' in item) || info?.[item.needs]).map((item) => ({
-            key: item.key,
-            icon: item.icon,
-            label: <Link to={`${base}/${item.key}`}>{item.label}</Link>,
-          }))}
+          items={[
+            ...SECTIONS.filter((item) => !('needs' in item) || info?.[item.needs]).map((item) => ({
+              key: item.key,
+              icon: item.icon,
+              label: <Link to={`${base}/${item.key}`}>{item.label}</Link>,
+            })),
+            ...addons.map((addon) => ({
+              key: `addons/${addon.name}`,
+              icon: <AppstoreOutlined />,
+              label: <Link to={`${base}/addons/${encodeURIComponent(addon.name)}`}>{addon.title}</Link>,
+            })),
+          ]}
         />
       </Layout.Sider>
       <Layout.Content className={styles.content}>

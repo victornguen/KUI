@@ -49,6 +49,9 @@ type OIDCConfig struct {
 	// InsecureSkipEmailVerified trusts emails the IdP does not mark as verified
 	// (Entra ID does not send email_verified).
 	InsecureSkipEmailVerified bool `yaml:"insecureSkipEmailVerified"`
+	// KeepTokens keeps the user's access and refresh tokens in an encrypted
+	// cookie, so addons can produce messages carrying the user's own token.
+	KeepTokens bool `yaml:"keepTokens"`
 }
 
 const (
@@ -204,8 +207,12 @@ func setSecurityHeaders(w http.ResponseWriter) {
 	headers.Set("X-Content-Type-Options", "nosniff")
 	headers.Set("X-Frame-Options", "DENY")
 	headers.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-	headers.Set("Content-Security-Policy", "default-src 'self'; base-uri 'self'; font-src 'self' data:; form-action 'self'; "+
-		"frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'")
+	headers.Set("Content-Security-Policy", csp("'none'"))
+}
+
+func csp(frameAncestors string) string {
+	return "default-src 'self'; base-uri 'self'; font-src 'self' data:; form-action 'self'; frame-ancestors " + frameAncestors +
+		"; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
 }
 
 func (a *auth) session(r *http.Request) (session, bool) {
@@ -279,6 +286,11 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 	user.Roles = a.access.resolve(a.identity(claims))
 	user.Expires = a.now().Add(a.ttl).Unix()
 	a.setCookie(w, sessionCookie, a.encode(user), a.ttl)
+	if a.config.KeepTokens {
+		a.saveTokens(w, r, keptTokens{Email: user.Email, Token: token})
+	} else {
+		a.clearTokens(w, r)
+	}
 	http.Redirect(w, r, state.Redirect, http.StatusFound)
 }
 
@@ -328,6 +340,7 @@ func (a *auth) role(r *http.Request, cluster string) Role {
 
 func (a *auth) logout(w http.ResponseWriter, r *http.Request) {
 	a.setCookie(w, sessionCookie, "", -time.Second)
+	a.clearTokens(w, r)
 	switch {
 	case a.ldap != nil:
 		http.Redirect(w, r, "/auth/login", http.StatusFound)

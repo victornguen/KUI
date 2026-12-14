@@ -25,6 +25,7 @@ type api struct {
 	// tails bounds concurrent live tails: each is its own Kafka consumer.
 	tails     chan struct{}
 	tailSlots tailSlots
+	addons    []AddonConfig
 }
 
 func (a *api) register(mux *http.ServeMux) {
@@ -36,6 +37,7 @@ func (a *api) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/messages/{partition}/{offset}/copy", a.write(RoleProducer, a.copyMessage))
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/topics/{topic}/tail", a.tail)
 	mux.HandleFunc("GET /api/v1/query/check", a.checkQuery)
+	mux.HandleFunc("GET /api/v1/addons", a.listAddons)
 	a.registerAdmin(mux)
 	a.registerSchemas(mux)
 	a.registerConnect(mux)
@@ -142,11 +144,14 @@ func (a *api) write(need Role, handler http.HandlerFunc) http.HandlerFunc {
 
 func (a *api) me(w http.ResponseWriter, r *http.Request) {
 	user, _ := a.auth.session(r)
+	_, loginToken := a.auth.loadTokens(r)
 	writeJSON(w, http.StatusOK, struct {
 		AuthEnabled bool   `json:"authEnabled"`
 		Email       string `json:"email,omitempty"`
 		Name        string `json:"name,omitempty"`
-	}{a.auth.enabled(), user.Email, user.Name})
+		// LoginToken tells whether produce requests can use fromLogin headers.
+		LoginToken bool `json:"loginToken"`
+	}{a.auth.enabled(), user.Email, user.Name, loginToken})
 }
 
 type item struct {
@@ -346,6 +351,9 @@ type produceRequest struct {
 	Headers    []struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
+		// FromLogin fills the value with the user's OIDC access token:
+		// "bearer" as "Bearer <token>", "token" as the bare token.
+		FromLogin string `json:"fromLogin"`
 	} `json:"headers"`
 }
 
@@ -401,6 +409,9 @@ func parseProduceRequest(w http.ResponseWriter, r *http.Request, body *produceRe
 		if header.Key == "" {
 			return kafka.Message{}, errors.New("header key is required")
 		}
+		if header.FromLogin != "" && (header.Value != "" || (header.FromLogin != "bearer" && header.FromLogin != "token")) {
+			return kafka.Message{}, errors.New(`header fromLogin: expected "bearer" or "token", and no value`)
+		}
 		message.Headers = append(message.Headers, kafka.Header{Key: header.Key, Value: []byte(header.Value)})
 	}
 	return message, nil
@@ -423,6 +434,24 @@ func (a *api) produceMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if message.Key, err = a.encodeWith(r, body.KeySchema, message.Key, "key"); err == nil {
 		message.Value, err = a.encodeWith(r, body.ValueSchema, message.Value, "value")
+	}
+	for index, header := range body.Headers {
+		if err != nil || header.FromLogin == "" {
+			continue
+		}
+		var token string
+		if token, err = a.auth.loginToken(w, r); err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, errLoginTokenExpired) {
+				status = http.StatusUnauthorized
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+		if header.FromLogin == "bearer" {
+			token = "Bearer " + token
+		}
+		message.Headers[index].Value = []byte(token)
 	}
 	cluster, topic := r.PathValue("cluster"), r.PathValue("topic")
 	if err == nil && body.KeySerde && message.Key != nil {

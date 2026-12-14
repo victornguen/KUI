@@ -175,6 +175,8 @@ func TestParseProduceRequest(t *testing.T) {
 		"unknown field":      `{"valu":"x"}`,
 		"empty header key":   `{"headers":[{"key":"","value":"v"}]}`,
 		"negative partition": `{"partition":-1}`,
+		"fromLogin kind":     `{"headers":[{"key":"token","fromLogin":"cookie"}]}`,
+		"fromLogin value":    `{"headers":[{"key":"token","fromLogin":"bearer","value":"x"}]}`,
 		"too large":          `{"value":"` + strings.Repeat("x", maxBody) + `"}`,
 	} {
 		_, err := parse(bad)

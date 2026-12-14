@@ -15,6 +15,7 @@ A fast web UI for Kafka: browse, search, tail and produce messages in JSON, Avro
 - **Schema Registry:** Avro, Protobuf and JSON Schema messages are decoded to JSON for viewing, searching and masking, and encoded when producing; browse subjects and versions, set compatibility, register and delete schemas.
 - **Kafka Connect:** connectors across Connect clusters with state and failed tasks, error traces, settings (secrets masked), create, pause, resume, restart and delete.
 - **ksqlDB:** streams, tables and persistent queries; an SQL editor for statements and pull or push queries (admins, after an operator opts in).
+- **Addons:** your own pages in the cluster menu, such as a request and reply client for a service behind a topic. They use KUI's API, login and roles, and can send the user's own OIDC token in a header ([Addons](docs/wiki/Addons.md)).
 - **Security:** ACLs (list, create, delete) and SCRAM users (create, change password, delete).
 - **Roles and audit:** viewer, producer and admin per cluster from login groups or emails; every change is logged with the user.
 - **Viewers** for JSON (as a tree, including JSON nested inside strings), XML, JWT and binary data (as a hex dump).

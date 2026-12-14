@@ -17,3 +17,12 @@ serdes:
 metrics:
   interval: 10s
   prometheusListen: ":9308"
+
+# An example addon: a page in the cluster menu that sends a message through
+# KUI's API and finds it again. See docs/wiki/Addons.md.
+addons:
+  - name: ping
+    title: Ping
+    dir: addons/ping
+    settings:
+      topic: ping

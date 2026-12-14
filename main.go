@@ -40,6 +40,7 @@ type Config struct {
 	// Serdes apply to every cluster, after the cluster's own serdes.
 	Serdes  []serde.Config `yaml:"serdes"`
 	Metrics MetricsConfig  `yaml:"metrics"`
+	Addons  []AddonConfig  `yaml:"addons"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -90,6 +91,21 @@ func loadConfig(path string) (Config, error) {
 		config.Clusters[index].Serdes = append(config.Clusters[index].Serdes, config.Serdes...)
 		for serdeIndex := range config.Clusters[index].Serdes {
 			config.Clusters[index].Serdes[serdeIndex] = resolvePaths(config.Clusters[index].Serdes[serdeIndex], base)
+		}
+	}
+	if config.Addons == nil {
+		config.Addons = []AddonConfig{}
+	}
+	for index := range config.Addons {
+		addon := &config.Addons[index]
+		if addon.Dir != "" && !filepath.IsAbs(addon.Dir) {
+			addon.Dir = filepath.Join(base, addon.Dir)
+		}
+		if addon.Clusters == nil {
+			addon.Clusters = []string{}
+		}
+		if addon.Settings == nil {
+			addon.Settings = map[string]any{}
 		}
 	}
 	config.Listen = cmpOr(os.Getenv("KUI_LISTEN"), config.Listen)
@@ -234,7 +250,11 @@ func run(configPath string, logger *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	(&api{clusters: clusters, auth: auth, logger: logger, tails: make(chan struct{}, maxTails)}).register(mux)
+	if err := checkAddons(config.Addons, clusters.Names()); err != nil {
+		return err
+	}
+	(&api{clusters: clusters, auth: auth, logger: logger, tails: make(chan struct{}, maxTails), addons: config.Addons}).register(mux)
+	registerAddons(mux, config.Addons)
 	auth.register(mux)
 	mux.Handle("/", spa(config.StaticDir))
 

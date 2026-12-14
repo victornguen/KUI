@@ -1,0 +1,6 @@
+body { font: 14px/1.5 system-ui, sans-serif; margin: 0; color: #1f1f1f; }
+h1 { font-size: 20px; margin: 0 0 8px; }
+form { display: flex; gap: 8px; align-items: center; margin: 16px 0; }
+input#text { flex: 0 1 320px; padding: 4px 8px; }
+#found li { font-family: ui-monospace, monospace; }
+.error { color: #cf1322; }

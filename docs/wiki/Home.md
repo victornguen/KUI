@@ -18,6 +18,7 @@ A fast web UI for Apache Kafka in one small container: browse, search, tail and 
 | [[Schema Registry]] | Avro, Protobuf and JSON Schema decoding and encoding; the schema browser |
 | [[Kafka Connect]] | Connectors, tasks, settings |
 | [[ksqlDB]] | Streams, tables, queries and an SQL editor |
+| [[Addons]] | Your own pages in the cluster menu, using KUI's API and login |
 | [[Security]] | ACLs and SCRAM users |
 | [[Roles, audit and masking]] | Who may change what, the audit log, hiding sensitive data |
 | [[Single sign-on]] | OIDC setup for Keycloak, Okta, Entra ID, Google and others |

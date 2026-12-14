@@ -60,6 +60,9 @@ auth:
     allowedGroups: [kafka-users]
     groupsClaim: groups
     insecureSkipEmailVerified: false
+    # Keep the user's access and refresh tokens in encrypted cookies, so an
+    # addon can produce messages carrying the user's own token (see addons).
+    keepTokens: false
   # Instead of oidc: a login form checked against a directory. KUI finds the
   # user with the service account, reads the groups, then binds as the user.
   # ldap:
@@ -122,3 +125,13 @@ metrics:
   interval: 30s # at least 5s
   history: 120 # samples kept: an hour at 30s
   # prometheusListen: ":9308" # /metrics without login, on its own address
+
+# Addons: your own pages in the cluster menu, served from a directory with an
+# index.html. They run with the user's session and call KUI's API, so install
+# only addons you trust. See the Addons page of the wiki.
+addons: []
+#  - name: chat             # served at /addons/chat/
+#    title: Chat
+#    dir: addons/chat       # relative to this file
+#    clusters: [prod]       # where it shows; empty: every cluster
+#    settings: {topic: requests} # given to the addon by GET /api/v1/addons

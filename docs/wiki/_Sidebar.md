@@ -15,3 +15,4 @@
 - [[Roles, audit and masking]]
 - [[Single sign-on]]
 - [[LDAP and proxy login]]
+- [[Addons]]

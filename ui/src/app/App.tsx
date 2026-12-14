@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 
+import { AddonPage } from './addons/AddonPage';
 import { OverviewPage } from './cluster/OverviewPage';
 import { ConnectorPage } from './connect/ConnectorPage';
 import { ConnectPage } from './connect/ConnectPage';
@@ -42,6 +43,7 @@ export function App() {
           <Route path="connect/:connect/:connector" element={<ConnectorPage />} />
           <Route path="ksql" element={<KsqlPage />} />
           <Route path="security" element={<SecurityPage />} />
+          <Route path="addons/:name" element={<AddonPage />} />
         </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>

@@ -17,6 +17,7 @@ import {
   ksqlResultSchema,
   ksqlStatementsSchema,
   meSchema,
+  addonsSchema,
   metricsSchema,
   overviewSchema,
   pluginsSchema,
@@ -47,6 +48,10 @@ export interface MessagesQuery {
 
 export function fetchMe() {
   return apiRequest('/me', meSchema);
+}
+
+export function fetchAddons() {
+  return apiRequest('/addons', addonsSchema);
 }
 
 export function fetchClusters() {

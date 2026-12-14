@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ping</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <h1>Ping</h1>
+    <p id="who">Loading…</p>
+    <form id="send">
+      <input id="text" placeholder="Message" required autocomplete="off" />
+      <label><input id="token" type="checkbox" disabled /> add my login token as a header</label>
+      <button>Send</button>
+    </form>
+    <p id="status" role="status"></p>
+    <ul id="found"></ul>
+  </body>
+</html>

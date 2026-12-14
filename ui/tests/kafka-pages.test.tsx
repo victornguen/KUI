@@ -157,6 +157,12 @@ const results: Record<string, unknown> = {
   '/api/v1/clusters/local/security/users': {
     items: [{ user: 'billing', mechanisms: [{ mechanism: 'SCRAM-SHA-512', iterations: 8192 }] }],
   },
+  '/api/v1/addons': {
+    items: [
+      { name: 'chat', title: 'Chat', clusters: ['local'], settings: {} },
+      { name: 'other', title: 'Elsewhere', clusters: ['prod'], settings: {} },
+    ],
+  },
   '/api/v1/query/check': { error: { position: 3, message: 'unclosed quote' } },
   '/api/v1/clusters/local/overview': {
     id: 'demo-cluster',
@@ -247,6 +253,15 @@ describe('Kafka pages', { timeout: 30000 }, () => {
     expect(screen.getByRole('link', { name: 'billing' })).toBeInTheDocument();
     expect(screen.getByText('35')).toBeInTheDocument();
     expect(screen.getAllByText('2/s').length).toBeGreaterThan(0);
+  });
+
+  it('shows an addon of the cluster in the menu and in a frame', async () => {
+    renderAt('/clusters/local/addons/chat');
+
+    const frame = await screen.findByTitle('Chat');
+    expect(frame).toHaveAttribute('src', '/addons/chat/?cluster=local');
+    expect(screen.getByRole('link', { name: 'Chat' })).toHaveAttribute('href', '/clusters/local/addons/chat');
+    expect(screen.queryByRole('link', { name: 'Elsewhere' })).not.toBeInTheDocument();
   });
 
   it('lists ksqlDB streams and runs a query from a stream', async () => {

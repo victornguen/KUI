@@ -194,7 +194,25 @@ export const meSchema = z.object({
   authEnabled: z.boolean(),
   email: z.string().optional(),
   name: z.string().optional(),
+  loginToken: z.boolean().default(false),
 });
+
+export const addonsSchema = z
+  .object({
+    items: list(
+      z.object({
+        name: z.string(),
+        title: z.string(),
+        clusters: z
+          .array(z.string())
+          .nullish()
+          .transform((value) => value ?? []),
+      })
+    ),
+  })
+  .transform((body) => body.items);
+
+export type Addon = z.infer<typeof addonsSchema>[number];
 
 export type Topic = z.infer<typeof topicsSchema>['items'][number];
 export type KafkaMessage = z.infer<typeof kafkaMessagesSchema>['items'][number];

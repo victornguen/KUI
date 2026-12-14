@@ -39,6 +39,7 @@ topic shipments-proto 1
 topic orders-dlq 1
 topic telemetry 2
 topic sensor-stats 1
+topic ping 1 # the example addon writes here
 
 if empty orders; then
 echo "producing JSON messages..."

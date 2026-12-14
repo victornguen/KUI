@@ -59,6 +59,9 @@ sso:
   groupsClaim: groups
   # Entra ID does not send email_verified; set true to trust its emails.
   insecureSkipEmailVerified: false
+  # Keep the user's tokens in encrypted cookies for addons that produce
+  # messages carrying the user's own token.
+  keepTokens: false
   sessionTTL: 12h
   # Secret with keys `client-secret` and `session-secret` (32+ chars).
   # Without it the chart creates one and keeps the generated session secret across
@@ -145,6 +148,15 @@ masking:
   headers: [token, authorization]
   # JSON field names at any depth of keys and values, e.g. [password, "card.*"]
   fields: []
+
+# Your own pages in the cluster menu (see the Addons page of the wiki). Mount
+# each addon's files with extraVolumes; relative dirs start at /etc/kui.
+addons: []
+#  - name: chat
+#    title: Chat
+#    dir: /addons/chat
+#    clusters: [prod]
+#    settings: {topic: requests}
 
 env: []
 #  - name: KAFKA_PASSWORD
