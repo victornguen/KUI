@@ -29,6 +29,9 @@ type Masker struct {
 // MaskedValue replaces a masked JSON field.
 const MaskedValue = "***"
 
+// HidesHeader reports whether a header's value is masked when read.
+func (m *Masker) HidesHeader(name string) bool { return m != nil && matchesAny(m.headers, name) }
+
 // HasFields reports whether JSON field rules are configured.
 func (m *Masker) HasFields() bool { return m != nil && len(m.fields) > 0 }
 

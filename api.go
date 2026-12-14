@@ -439,6 +439,11 @@ func (a *api) produceMessage(w http.ResponseWriter, r *http.Request) {
 		if err != nil || header.FromLogin == "" {
 			continue
 		}
+		// Only into a masked header: read back unmasked, the token would reach the page.
+		if !a.clusters.HidesHeader(header.Key) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("fromLogin needs a header that masking.headers hides, so the token cannot be read back; %q is not", header.Key))
+			return
+		}
 		var token string
 		if token, err = a.auth.loginToken(w, r); err != nil {
 			status := http.StatusBadRequest

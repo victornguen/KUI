@@ -612,6 +612,9 @@ func (c *Clusters) Registry(name string) (*schema.Registry, error) {
 	return cluster.registry, nil
 }
 
+// HidesHeader reports whether reads mask the header's value.
+func (c *Clusters) HidesHeader(name string) bool { return c.masker.HidesHeader(name) }
+
 // MaskRow masks a ksqlDB result row with the masking rules.
 func (c *Clusters) MaskRow(columns []string, row []byte) ([]byte, bool) {
 	return c.masker.MaskRow(columns, row)

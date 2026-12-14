@@ -58,8 +58,10 @@ The produce request then names the header without a value:
 {"value": "…", "headers": [{"key": "token", "fromLogin": "bearer"}]}
 ```
 
-`"bearer"` writes `Bearer <access token>`; `"token"` writes the bare token. KUI renews an expired access token with the refresh token. If renewal fails, the call answers 401 and the user signs in to KUI again. Without a kept token the call answers 400, and `GET /api/v1/me` says `loginToken: false`, so an addon can offer another way, such as a token the user pastes.
+`"bearer"` writes `Bearer <access token>`; `"token"` writes the bare token. The header must be one that `masking.headers` hides (by default `token` and `authorization`), otherwise the call answers 400: read back unmasked, the token would reach the page after all. KUI renews an expired access token with the refresh token. If renewal fails, the call answers 401 and the user signs in to KUI again. Without a kept token the call answers 400, and `GET /api/v1/me` says `loginToken: false`, so an addon can offer another way, such as a token the user pastes.
 
 How the tokens are kept: in HttpOnly cookies encrypted with AES-GCM under a key derived from `sessionSecret`, split into parts below the browsers' 4 KB cookie limit. They are tied to the user who signed in, and logging out deletes them. The token is the one issued to KUI's OIDC client, so the service must accept that client's tokens (issuer and audience).
 
-Keep in mind that a token written into a topic can be read by anyone who can read that topic. KUI masks `token` and `authorization` headers by default (a JWT shows its claims without the signature); if you set your own `masking.headers`, keep them in the list.
+Through KUI a masked header shows a JWT's claims without its signature, and nothing of other tokens. Anyone who reads the topic with another Kafka client sees the whole token, so keep such topics' ACLs tight.
+
+If your IdP rotates refresh tokens (each one works once), let an addon send one message with `fromLogin` at a time: two requests that both find the access token expired renew it twice, and the second renewal fails.

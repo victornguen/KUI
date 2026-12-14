@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
+
+	"github.com/victornguen/KUI/internal/kafka"
 )
 
 func TestAddons(t *testing.T) {
@@ -150,4 +152,27 @@ func TestLoginTokens(t *testing.T) {
 	a.config.KeepTokens = false
 	_, err = a.loginToken(httptest.NewRecorder(), request("a@b.c", saved))
 	require.ErrorIs(t, err, errNoLoginToken)
+}
+
+func TestFromLoginOnlyIntoMaskedHeaders(t *testing.T) {
+	masker, err := kafka.NewMasker(kafka.MaskingConfig{})
+	require.NoError(t, err)
+	clusters, err := kafka.New(masker, kafka.ClusterConfig{Name: "dev", Brokers: []string{"127.0.0.1:1"}})
+	require.NoError(t, err)
+	defer clusters.Close()
+	a := &api{clusters: clusters, auth: testAuth(OIDCConfig{}), logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	produce := func(key string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"value":"v","headers":[{"key":"`+key+`","fromLogin":"bearer"}]}`))
+		r.SetPathValue("cluster", "dev")
+		r.SetPathValue("topic", "t")
+		recorder := httptest.NewRecorder()
+		a.produceMessage(recorder, r)
+		return recorder
+	}
+	refused := produce("x-user")
+	assert.Equal(t, http.StatusBadRequest, refused.Code)
+	assert.Contains(t, refused.Body.String(), "masking.headers")
+	kept := produce("Authorization")
+	assert.Equal(t, http.StatusBadRequest, kept.Code)
+	assert.Contains(t, kept.Body.String(), "keeps no login token", "a masked header gets as far as the token")
 }
