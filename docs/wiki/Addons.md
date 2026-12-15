@@ -23,6 +23,8 @@ The try-out stack (`docker compose up`) includes the example above: `compose/add
 
 ## Writing an addon
 
+An addon is static files only: HTML, JavaScript and CSS, written by hand or built by any framework (React, Vue, Svelte and so on) into a directory with relative paths. It has no server side of its own; everything goes through KUI's API. WebAssembly does not run, because the Content Security Policy below does not allow it.
+
 The page opens at `/addons/{name}/?cluster={cluster}` in a frame on the same origin as KUI. It calls KUI's API with `fetch`; the session cookie goes along by itself.
 
 | Call | What it gives |
