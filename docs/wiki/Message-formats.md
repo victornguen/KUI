@@ -80,6 +80,7 @@ class Plugin(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("127.0.0.1", 9090), Plugin).serve_forever()
 ```
 
-- **Speed:** one request per message. A search that decodes 20,000 messages took about 2 seconds with the plugin above on the same host, so a full scan of 100,000 messages takes about 10. Keep the plugin close: in Helm, run it as a sidecar with `extraContainers` and use `http://localhost:<port>`.
+- **Speed:** one request per message. A search that decoded 20,000 messages took about 2 seconds with the plugin above on the same host. Keep the plugin close: in Helm, run it as a sidecar with `extraContainers` and use `http://localhost:<port>`.
+- **A plugin that is down or slow:** when it does not answer within 5 seconds, KUI shows the raw value with the error and stops calling it for 10 seconds, so a search does not wait for every message.
 - **Privacy:** the plugin receives every key or value unmasked, since masking applies to what it returns. Run only plugins you trust, and do not send data to a service outside your network.
-- **Timeouts:** KUI waits 5 seconds per message and reads at most 16 MiB of each answer.
+- **Size:** KUI reads at most 16 MiB of each answer.

@@ -56,6 +56,21 @@ func TestHTTPSerde(t *testing.T) {
 	if _, err := readOnly.Encode([]byte("x")); !errors.Is(err, ErrNotEncodable) {
 		t.Fatalf("without encode: %v", err)
 	}
+	// A plugin that does not answer is skipped for a while, not waited for
+	// on every message.
+	server.Close()
+	if _, err := value.Decode([]byte("abc")); err == nil {
+		t.Fatal("decoded with the plugin down")
+	}
+	if _, err := value.Decode([]byte("abc")); err == nil || !strings.Contains(err.Error(), "tries again") {
+		t.Fatalf("second call should fail at once: %v", err)
+	}
+
+	secret, _ := newHTTPSerde("http://kui:hunter2@localhost:9090/orders/?token=abc", false)
+	if name := secret.Name(); name != "plugin http://localhost:9090/orders" {
+		t.Fatalf("credentials shown: %q", name)
+	}
+
 	for _, bad := range []string{"", "localhost:9090", "ftp://host/x"} {
 		if _, err := New([]Config{{Topics: []string{"x"}, Value: &Format{Type: "http", URL: bad}}}); err == nil {
 			t.Fatalf("url %q accepted", bad)

@@ -15,16 +15,16 @@ type Move struct {
 	Removing []int32 `json:"removing"`
 }
 
-// moves lists the reassignments in progress for a topic, by partition. Best
-// effort: brokers before Kafka 2.4 or without DESCRIBE on the cluster give none.
-func (c *cluster) moves(ctx context.Context, topic string, partitions []Partition) map[int32]Move {
+// moves lists the reassignments in progress for a topic, by partition. Brokers
+// before Kafka 2.4 or without DESCRIBE on the cluster give an error.
+func (c *cluster) moves(ctx context.Context, topic string, partitions []Partition) (map[int32]Move, error) {
 	set := kadm.TopicsSet{}
 	for _, partition := range partitions {
 		set.Add(topic, partition.ID)
 	}
 	listed, err := c.admin.ListPartitionReassignments(ctx, set)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	moves := map[int32]Move{}
 	listed.Each(func(item kadm.ListPartitionReassignmentsResponse) {
@@ -32,7 +32,7 @@ func (c *cluster) moves(ctx context.Context, topic string, partitions []Partitio
 			moves[item.Partition] = Move{Adding: nonNilIDs(item.AddingReplicas), Removing: nonNilIDs(item.RemovingReplicas)}
 		}
 	})
-	return moves
+	return moves, nil
 }
 
 func nonNilIDs(ids []int32) []int32 {
@@ -118,8 +118,12 @@ func (c *Clusters) CancelMoves(ctx context.Context, name, topic string) error {
 	if len(topics) == 0 {
 		return ErrNotFound
 	}
+	moves, err := cluster.moves(ctx, topic, topics[0].Partitions)
+	if err != nil {
+		return err
+	}
 	request := kadm.AlterPartitionAssignmentsReq{}
-	for partition := range cluster.moves(ctx, topic, topics[0].Partitions) {
+	for partition := range moves {
 		request.CancelAssign(topic, partition)
 	}
 	if len(request) == 0 {

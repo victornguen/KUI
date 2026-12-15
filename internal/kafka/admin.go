@@ -191,7 +191,9 @@ func (c *Clusters) TopicDetail(ctx context.Context, name, topic string) (TopicDe
 	if err != nil {
 		return TopicDetail{}, err
 	}
-	return TopicDetail{Topic: topics[0], Configs: entries, Moves: cluster.moves(ctx, topic, topics[0].Partitions)}, nil
+	// Best effort: without the listing, the page only misses the moving marks.
+	moves, _ := cluster.moves(ctx, topic, topics[0].Partitions)
+	return TopicDetail{Topic: topics[0], Configs: entries, Moves: moves}, nil
 }
 
 // NewTopic is a topic to create. ReplicationFactor -1 uses the broker default.
