@@ -2,8 +2,8 @@ apiVersion: v2
 name: kui
 description: "KUI — a fast web UI for Kafka: messages, topics, groups, schemas, connectors, ksqlDB, ACLs and quotas, with SSO, roles and addons"
 type: application
-version: 0.5.0
-appVersion: "0.5.0"
+version: 0.6.0
+appVersion: "0.6.0"
 keywords: [kafka, ui, kafka-ui]
 home: https://github.com/victornguen/KUI
 sources:
