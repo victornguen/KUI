@@ -234,6 +234,9 @@ func run(configPath string, logger *slog.Logger) error {
 	if auth.access, err = newAccess(config.Access, clusters.Names(), auth.enabled()); err != nil {
 		return err
 	}
+	if auth.access.plugin != nil && (auth.verifier == nil || !config.Auth.OIDC.KeepTokens) {
+		return errors.New("access.plugin needs auth.oidc with keepTokens: true, to ask again with the user's renewed token")
+	}
 
 	if !config.Metrics.Disabled {
 		clusters.StartSampling(ctx, config.Metrics.Interval, config.Metrics.History)

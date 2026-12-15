@@ -13,6 +13,7 @@ import (
 type Role int
 
 const (
+	// RoleNone sees nothing of the cluster; with none everywhere a user cannot sign in.
 	RoleNone Role = iota
 	// RoleViewer browses topics, messages, groups, schemas and connectors.
 	RoleViewer
@@ -23,14 +24,14 @@ const (
 	RoleAdmin
 )
 
-var roleNames = []string{"", "viewer", "producer", "admin"}
+var roleNames = []string{"none", "viewer", "producer", "admin"}
 
 func (r Role) String() string { return roleNames[r] }
 
 func parseRole(name string) (Role, error) {
 	index := slices.Index(roleNames, strings.ToLower(name))
-	if index <= 0 {
-		return RoleNone, fmt.Errorf("unknown role %q: expected viewer, producer or admin", name)
+	if index < 0 {
+		return RoleNone, fmt.Errorf("unknown role %q: expected none, viewer, producer or admin", name)
 	}
 	return Role(index), nil
 }
@@ -38,9 +39,12 @@ func parseRole(name string) (Role, error) {
 // AccessConfig assigns roles. Without SSO everyone gets defaultRole.
 type AccessConfig struct {
 	// DefaultRole applies to users matching no rule; producer when empty.
-	// Admin actions such as deleting topics are therefore opt-in.
+	// Admin actions such as deleting topics are therefore opt-in. none keeps
+	// such users out, and needs a login.
 	DefaultRole string       `yaml:"defaultRole"`
 	Rules       []AccessRule `yaml:"rules"`
+	// Plugin asks a service of yours for the roles instead of rules.
+	Plugin AccessPluginConfig `yaml:"plugin"`
 }
 
 // AccessRule gives a role to users matching any of its lists, on the clusters
@@ -59,6 +63,7 @@ type access struct {
 	rules       []AccessRule
 	roles       []Role
 	clusters    []string
+	plugin      *accessPlugin
 }
 
 func newAccess(config AccessConfig, clusters []string, sso bool) (*access, error) {
@@ -70,8 +75,19 @@ func newAccess(config AccessConfig, clusters []string, sso bool) (*access, error
 		}
 		result.defaultRole = role
 	}
-	if len(config.Rules) > 0 && !sso {
+	switch {
+	case len(config.Rules) > 0 && !sso:
 		return nil, errors.New("access.rules need a login: set auth.oidc, auth.ldap or auth.proxy")
+	case result.defaultRole == RoleNone && !sso:
+		return nil, errors.New("access.defaultRole none needs a login: set auth.oidc, auth.ldap or auth.proxy")
+	case config.Plugin.URL != "" && len(config.Rules) > 0:
+		return nil, errors.New("set one of access.rules and access.plugin")
+	case config.Plugin.URL != "":
+		plugin, err := newAccessPlugin(config.Plugin)
+		if err != nil {
+			return nil, fmt.Errorf("access.plugin: %w", err)
+		}
+		result.plugin = plugin
 	}
 	for index, rule := range config.Rules {
 		role, err := parseRole(rule.Role)
@@ -150,3 +166,13 @@ func (s *statusRecorder) WriteHeader(status int) {
 }
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// anyAccess reports whether roles let the user see at least one cluster.
+func anyAccess(roles map[string]string) bool {
+	for _, name := range roles {
+		if role, err := parseRole(name); err == nil && role > RoleNone {
+			return true
+		}
+	}
+	return false
+}

@@ -83,7 +83,12 @@ type session struct {
 	Name    string            `json:"name,omitempty"`
 	Roles   map[string]string `json:"roles,omitempty"`
 	Expires int64             `json:"exp"`
+	// Checked is when access.plugin last gave the roles.
+	Checked int64 `json:"chk,omitempty"`
 }
+
+// sessionKey carries a session renewed during the request, ahead of its cookie.
+type sessionKey struct{}
 
 // loginState is the signed content of the cookie that lives during a login.
 type loginState struct {
@@ -186,8 +191,8 @@ func (a *auth) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if _, ok := a.session(r); ok {
-			next.ServeHTTP(w, r)
+		if user, ok := a.session(r); ok {
+			a.serveSignedIn(w, r, user, next)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -200,6 +205,71 @@ func (a *auth) middleware(next http.Handler) http.Handler {
 		}
 		http.Redirect(w, r, "/auth/login?rd="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 	})
+}
+
+// serveSignedIn renews the roles from access.plugin when they are due and
+// keeps users out of what their roles do not show.
+func (a *auth) serveSignedIn(w http.ResponseWriter, r *http.Request, user session, next http.Handler) {
+	api := strings.HasPrefix(r.URL.Path, "/api/")
+	deny := func(status int, message string) {
+		if api {
+			writeError(w, status, message)
+		} else {
+			http.Error(w, message, status)
+		}
+	}
+	if a.access != nil && a.access.plugin != nil && a.now().Unix() >= user.Checked+int64(a.access.plugin.recheck/time.Second) {
+		renewed, err := a.recheck(w, r, user)
+		switch {
+		case errors.Is(err, errNoLoginToken) || errors.Is(err, errLoginTokenExpired):
+			a.setCookie(w, sessionCookie, "", -time.Second)
+			a.clearTokens(w, r)
+			if api {
+				writeError(w, http.StatusUnauthorized, "login required")
+			} else {
+				http.Redirect(w, r, "/auth/login?rd="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+			}
+			return
+		case err != nil:
+			a.logger.ErrorContext(r.Context(), "access plugin", slog.String("user", user.Email), slog.String("error", err.Error()))
+			deny(http.StatusServiceUnavailable, "checking your access failed, try again later")
+			return
+		}
+		if anyAccess(renewed.Roles) {
+			a.setCookie(w, sessionCookie, a.encode(renewed), time.Unix(renewed.Expires, 0).Sub(a.now()))
+		}
+		user = renewed
+		r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, user))
+	}
+	if a.access != nil && !anyAccess(user.Roles) {
+		a.setCookie(w, sessionCookie, "", -time.Second)
+		a.clearTokens(w, r)
+		deny(http.StatusForbidden, "your account has no access to KUI")
+		return
+	}
+	if cluster, ok := strings.CutPrefix(r.URL.Path, "/api/v1/clusters/"); ok {
+		cluster, _, _ = strings.Cut(cluster, "/")
+		if name, err := url.PathUnescape(cluster); err == nil && a.role(r, name) == RoleNone {
+			deny(http.StatusForbidden, fmt.Sprintf("you have no access to cluster %q", name))
+			return
+		}
+	}
+	next.ServeHTTP(w, r)
+}
+
+// recheck asks access.plugin again with the user's renewed access token; the
+// caller saves the session when access remains.
+func (a *auth) recheck(w http.ResponseWriter, r *http.Request, user session) (session, error) {
+	token, err := a.loginToken(w, r)
+	if err != nil {
+		return user, err
+	}
+	roles, err := a.access.plugin.roles(r.Context(), token, user.Email, a.access.clusters, a.access.defaultRole)
+	if err != nil {
+		return user, err
+	}
+	user.Roles, user.Checked = roles, a.now().Unix()
+	return user, nil
 }
 
 func setSecurityHeaders(w http.ResponseWriter) {
@@ -223,6 +293,9 @@ func (a *auth) session(r *http.Request) (session, bool) {
 		}
 		name := cmpOr(strings.TrimSpace(r.Header.Get(cmpOr(a.proxy.config.NameHeader, a.proxy.config.UserHeader))), user)
 		return session{Email: user, Name: name, Roles: a.access.resolve(id)}, true
+	}
+	if renewed, ok := r.Context().Value(sessionKey{}).(session); ok {
+		return renewed, true
 	}
 	var result session
 	cookie, err := r.Cookie(sessionCookie)
@@ -283,7 +356,21 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied for "+user.Email, http.StatusForbidden)
 		return
 	}
-	user.Roles = a.access.resolve(a.identity(claims))
+	if a.access.plugin != nil {
+		roles, err := a.access.plugin.roles(r.Context(), token.AccessToken, user.Email, a.access.clusters, a.access.defaultRole)
+		if err != nil {
+			a.logger.ErrorContext(r.Context(), "access plugin", slog.String("user", user.Email), slog.String("error", err.Error()))
+			http.Error(w, "checking your access failed, try again later", http.StatusServiceUnavailable)
+			return
+		}
+		user.Roles, user.Checked = roles, a.now().Unix()
+	} else {
+		user.Roles = a.access.resolve(a.identity(claims))
+	}
+	if !anyAccess(user.Roles) {
+		http.Error(w, "no access to KUI for "+user.Email, http.StatusForbidden)
+		return
+	}
 	user.Expires = a.now().Add(a.ttl).Unix()
 	a.setCookie(w, sessionCookie, a.encode(user), a.ttl)
 	if a.config.KeepTokens {
@@ -322,7 +409,7 @@ func (a *auth) authorize(claims map[string]any) (session, bool) {
 }
 
 // role is what the request's user may do on the cluster. Without SSO everyone
-// has the default role; a session from before roles existed is a viewer.
+// has the default role, and so has a cluster added since the user signed in.
 func (a *auth) role(r *http.Request, cluster string) Role {
 	if !a.enabled() {
 		return a.access.defaultRole
@@ -332,10 +419,14 @@ func (a *auth) role(r *http.Request, cluster string) Role {
 		return RoleNone
 	}
 	role, err := parseRole(user.Roles[cluster])
-	if err != nil {
+	switch {
+	case err == nil:
+		return role
+	case a.access != nil:
+		return a.access.defaultRole
+	default:
 		return RoleViewer
 	}
-	return role
 }
 
 func (a *auth) logout(w http.ResponseWriter, r *http.Request) {

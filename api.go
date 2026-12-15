@@ -171,6 +171,9 @@ type item struct {
 func (a *api) listClusters(w http.ResponseWriter, r *http.Request) {
 	items := []item{}
 	for _, name := range a.clusters.Names() {
+		if a.role(r, name) == RoleNone {
+			continue
+		}
 		_, registryErr := a.clusters.Registry(name)
 		connects, _ := a.clusters.Connects(name)
 		ksqlClient, ksqlErr := a.clusters.Ksql(name)

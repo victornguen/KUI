@@ -112,7 +112,8 @@ proxyAuth:
 # admin (+ topics, offsets, schemas, connectors, ACLs and users).
 access:
   # Role of users matching no rule, and of everyone without a login. Deleting topics
-  # and other admin actions are therefore off unless you opt in.
+  # and other admin actions are therefore off unless you opt in. none keeps them out
+  # (needs a login).
   defaultRole: producer
   # Rules need sso, ldap or proxyAuth. A user gets the highest role of the rules they match.
   rules: []
@@ -121,6 +122,13 @@ access:
   #   groups: [kafka-admins]
   #   emails: []
   #   emailDomains: []
+  # Instead of rules: a service of yours decides the roles; needs sso.keepTokens.
+  # KUI posts {"email","clusters"} with the user's access token, at login and every
+  # recheck, and expects {"roles": {"<cluster>" or "*": "none|viewer|producer|admin"}}.
+  # See the wiki page "Roles, audit and masking".
+  # plugin:
+  #   url: http://my-access-service/kui/roles
+  #   recheck: 1m
 
 # Messages per second and consumer lag for the charts, sampled from Kafka (no JMX).
 metrics:

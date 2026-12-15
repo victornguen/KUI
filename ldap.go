@@ -291,6 +291,11 @@ func (a *auth) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	// The directory's username, not the typed one, is the identity in sessions and the audit log.
 	result := session{Email: user.username, Name: user.name}
 	result.Roles = a.access.resolve(a.ldap.identity(user))
+	if !anyAccess(result.Roles) {
+		form.Error = "This account has no access to KUI."
+		a.renderLogin(w, http.StatusForbidden, form)
+		return
+	}
 	result.Expires = a.now().Add(a.ttl).Unix()
 	a.setCookie(w, sessionCookie, a.encode(result), a.ttl)
 	http.Redirect(w, r, form.Redirect, http.StatusSeeOther)

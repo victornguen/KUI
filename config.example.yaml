@@ -90,13 +90,19 @@ auth:
 # schemas, connectors, ACLs, SCRAM users). Every change is written to the log as
 # {"msg":"audit","user":...,"method":...,"path":...,"status":...}.
 access:
-  defaultRole: producer # users matching no rule, and everyone without a login
+  defaultRole: producer # users matching no rule, and everyone without a login; none: keep them out
   rules: # need a login (oidc, ldap or proxy); a user gets the highest matching role
     - role: admin
       clusters: ["local"] # glob patterns, all clusters when empty
       groups: [kafka-admins]
     - role: viewer
       emailDomains: [contractor.example.com]
+  # Instead of rules: a service of yours decides the roles (OIDC with keepTokens).
+  # KUI posts {"email","clusters"} with the user's access token, at login and every
+  # recheck, and expects {"roles": {"<cluster>" or "*": "none|viewer|producer|admin"}}.
+  # plugin:
+  #   url: http://access.internal:8080/kui/roles
+  #   recheck: 1m
 
 # Hidden in everything KUI shows: list, search, live tail, export.
 masking:

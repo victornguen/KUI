@@ -17,7 +17,7 @@ A fast web UI for Kafka: browse, search, tail and produce messages in JSON, Avro
 - **ksqlDB:** streams, tables and persistent queries; an SQL editor for statements and pull or push queries (admins, after an operator opts in).
 - **Addons:** your own pages in the cluster menu, such as a request and reply client for a service behind a topic. They use KUI's API, login and roles, and can send the user's own OIDC token in a header ([Addons](docs/wiki/Addons.md)).
 - **Security:** ACLs (list, create, delete), SCRAM users (create, change password, delete) and client quotas (byte rates, request time, connection rates).
-- **Roles and audit:** viewer, producer and admin per cluster from login groups or emails; every change is logged with the user.
+- **Roles and audit:** none, viewer, producer and admin per cluster from login groups or emails, or from an access plugin of yours; every change is logged with the user.
 - **Viewers** for JSON (as a tree, including JSON nested inside strings), XML, JWT and binary data (as a hex dump).
 - **Masking:** headers and JSON fields you choose are hidden everywhere: list, search, export. A JWT keeps its claims but loses its signature.
 - **Connectivity:** TLS, mTLS and SASL (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, AWS MSK IAM, OAUTHBEARER).
@@ -90,7 +90,7 @@ KUI reads a YAML file, passed as `-config path` or `KUI_CONFIG=path`. See [`conf
 | `KUI_CONNECT_URL` | Kafka Connect of that cluster |
 | `KUI_KSQLDB_URL` | ksqlDB of that cluster; `KUI_KSQLDB_BYPASS_MASKING=true` lets admins run SQL |
 | `KUI_METRICS_LISTEN` | Prometheus `/metrics` address, e.g. `:9308` |
-| `KUI_DEFAULT_ROLE` | `viewer`, `producer` (default) or `admin`: see Roles |
+| `KUI_DEFAULT_ROLE` | `none` (needs a login), `viewer`, `producer` (default) or `admin`: see Roles |
 
 Unknown keys in the config are errors, so a misspelt setting stops KUI at start instead of being ignored. AWS MSK IAM, OAUTHBEARER, message formats (`serdes`), `metrics` and resource limits: see the [Configuration](docs/wiki/Configuration.md), [Message formats](docs/wiki/Message-formats.md) and [Metrics](docs/wiki/Metrics.md) pages.
 
@@ -126,7 +126,7 @@ Without a login, anyone who can reach KUI can read every topic and gets `access.
 | `producer` | also produce, resend and copy messages |
 | `admin` | also create, change, purge and delete topics; reset offsets and delete groups; manage schemas, connectors, ACLs and SCRAM users |
 
-`access.defaultRole` (default `producer`) applies to everyone without a login and to users matching no rule, so admin actions stay off until you opt in. Rules give a role to signed-in users by email, email domain or group, on clusters matching glob patterns; a user gets the highest matching role. Roles are resolved at login, so a changed rule applies at the next login. `readOnly: true` on a cluster makes everyone a viewer there, and internal topics (hidden from the list by default) can never be changed: `__…` and `_…` names (`_schemas`, `_confluent-*`, ksqlDB's `_confluent-ksql-*`), Kafka Connect storage topics (`connect-configs`, `connect-offsets`, `connect-status` and similar), and any `protectedTopics` glob set on the cluster. Writing them would bypass the admin role, since a record there is a schema or a connector. Secret-looking JSON fields in those topics are masked when read.
+`access.defaultRole` (default `producer`) applies to everyone without a login and to users matching no rule, so admin actions stay off until you opt in. Rules give a role to signed-in users by email, email domain or group, on clusters matching glob patterns; a user gets the highest matching role. Roles are resolved at login, so a changed rule applies at the next login. `defaultRole: none` keeps out everyone no rule names. When roles live in a system of your own, `access.plugin` asks a service of yours for them at login and every minute, with the user's OIDC access token: see the wiki page [Roles, audit and masking](https://github.com/victornguen/KUI/wiki/Roles,-audit-and-masking#access-plugin). `readOnly: true` on a cluster makes everyone a viewer there, and internal topics (hidden from the list by default) can never be changed: `__…` and `_…` names (`_schemas`, `_confluent-*`, ksqlDB's `_confluent-ksql-*`), Kafka Connect storage topics (`connect-configs`, `connect-offsets`, `connect-status` and similar), and any `protectedTopics` glob set on the cluster. Writing them would bypass the admin role, since a record there is a schema or a connector. Secret-looking JSON fields in those topics are masked when read.
 
 ```yaml
 access:
