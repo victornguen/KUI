@@ -4,6 +4,7 @@ import {
   EditOutlined,
   PlusOutlined,
   SendOutlined,
+  SwapOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -27,7 +28,15 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { formatBytes } from '@/shared/format/bytes';
 
-import { alterTopicConfig, deleteTopic, fetchTopic, fetchTopics, purgeTopic, setPartitions } from '../api/kafka-api';
+import {
+  alterTopicConfig,
+  cancelMoves,
+  deleteTopic,
+  fetchTopic,
+  fetchTopics,
+  purgeTopic,
+  setPartitions,
+} from '../api/kafka-api';
 import type { ConfigEntry, Topic } from '../api/schemas';
 import { ConfigTable } from '../cluster/ConfigTable';
 import { MetricChart } from '../cluster/MetricChart';
@@ -35,6 +44,7 @@ import { useCluster } from '../cluster/useCluster';
 import { GroupState, Lag } from '../groups/state';
 import { CopyMessageModal } from './CopyMessageModal';
 import { MessagesView, type MessageRow } from './MessagesView';
+import { MoveReplicasModal } from './MoveReplicasModal';
 import { type ProduceDraft, ProduceModal } from './ProduceModal';
 import { messageCount } from './TopicsPage';
 
@@ -107,13 +117,19 @@ export function TopicPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { message } = App.useApp();
-  const detail = useQuery({ queryKey: ['topic', cluster, topic], queryFn: () => fetchTopic(cluster, topic) });
+  const detail = useQuery({
+    queryKey: ['topic', cluster, topic],
+    queryFn: () => fetchTopic(cluster, topic),
+    // Follow a replica move until it is done.
+    refetchInterval: (query) => (query.state.data?.topic.partitions.some((p) => p.moving) ? 5000 : false),
+  });
   const topics = useQuery({ queryKey: ['topics', cluster], queryFn: () => fetchTopics(cluster) });
   const [draft, setDraft] = useState<ProduceDraft | null>(null);
   const [copying, setCopying] = useState<MessageRow | null>(null);
   const [editing, setEditing] = useState<ConfigEntry | null>(null);
   const [isGrowing, setIsGrowing] = useState(false);
   const [newCount, setNewCount] = useState<number | null>(null);
+  const [isMoving, setIsMoving] = useState(false);
 
   const data = detail.data;
   const partitions = data?.topic.partitions ?? [];
@@ -143,6 +159,15 @@ export function TopicPage() {
       void message.success(`Topic ${topic} deleted`);
       void queryClient.invalidateQueries({ queryKey: ['topics', cluster] });
       navigate(`/clusters/${encodeURIComponent(cluster)}/topics`);
+    },
+    onError: fail,
+  });
+  const moving = partitions.filter((partition) => partition.moving);
+  const cancelMove = useMutation({
+    mutationFn: () => cancelMoves(cluster, topic),
+    onSuccess: () => {
+      void message.success('Moves cancelled');
+      refresh();
     },
     onError: fail,
   });
@@ -191,6 +216,14 @@ export function TopicPage() {
               }}
             >
               Add partitions
+            </Button>
+            <Button
+              icon={<SwapOutlined />}
+              onClick={() => {
+                setIsMoving(true);
+              }}
+            >
+              Move replicas
             </Button>
             <Popconfirm
               title={`Delete every message of ${topic}?`}
@@ -262,51 +295,92 @@ export function TopicPage() {
             key: 'partitions',
             label: `Partitions (${String(partitions.length)})`,
             children: (
-              <Table<Partition>
-                rowKey="id"
-                size="small"
-                dataSource={partitions}
-                pagination={{ pageSize: 100, hideOnSinglePage: true, showSizeChanger: false }}
-                columns={[
-                  { title: 'Partition', dataIndex: 'id', align: 'right' },
-                  {
-                    title: 'Leader',
-                    dataIndex: 'leader',
-                    render: (leader: number) => (leader < 0 ? <Tag color="red">offline</Tag> : leader),
-                  },
-                  { title: 'Replicas', dataIndex: 'replicas', render: (ids: number[]) => ids.join(', ') },
-                  {
-                    title: 'In sync',
-                    dataIndex: 'isr',
-                    render: (isr: number[], partition) =>
-                      isr.length < partition.replicas.length ? (
-                        <Tag color="warning" icon={<WarningOutlined />}>
-                          {isr.join(', ') || 'none'}
-                        </Tag>
-                      ) : (
-                        isr.join(', ')
+              <Space direction="vertical" style={{ width: '100%' }}>
+                {moving.length > 0 && (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message={`Replicas of ${String(moving.length)} partition${moving.length === 1 ? ' are' : 's are'} moving`}
+                    action={
+                      canAdmin && (
+                        <Popconfirm
+                          title="Cancel the moves?"
+                          description="Partitions keep the replicas they had before."
+                          okText="Cancel moves"
+                          cancelText="Keep moving"
+                          onConfirm={() => {
+                            cancelMove.mutate();
+                          }}
+                        >
+                          <Button size="small" loading={cancelMove.isPending}>
+                            Cancel moves
+                          </Button>
+                        </Popconfirm>
+                      )
+                    }
+                  />
+                )}
+                <Table<Partition>
+                  rowKey="id"
+                  size="small"
+                  dataSource={partitions}
+                  pagination={{ pageSize: 100, hideOnSinglePage: true, showSizeChanger: false }}
+                  columns={[
+                    { title: 'Partition', dataIndex: 'id', align: 'right' },
+                    {
+                      title: 'Leader',
+                      dataIndex: 'leader',
+                      render: (leader: number) => (leader < 0 ? <Tag color="red">offline</Tag> : leader),
+                    },
+                    {
+                      title: 'Replicas',
+                      dataIndex: 'replicas',
+                      render: (ids: number[], partition) => (
+                        <>
+                          {ids.join(', ')}
+                          {partition.moving && (
+                            <Tag color="processing" style={{ marginLeft: 8 }}>
+                              moving
+                              {partition.moving.adding.length > 0 && ` +${partition.moving.adding.join(', +')}`}
+                              {partition.moving.removing.length > 0 && ` −${partition.moving.removing.join(', −')}`}
+                            </Tag>
+                          )}
+                        </>
                       ),
-                  },
-                  {
-                    title: 'First offset',
-                    dataIndex: 'low',
-                    align: 'right',
-                    render: (low: number) => low.toLocaleString(),
-                  },
-                  {
-                    title: 'Next offset',
-                    dataIndex: 'high',
-                    align: 'right',
-                    render: (high: number) => high.toLocaleString(),
-                  },
-                  {
-                    title: 'Messages ≈',
-                    align: 'right',
-                    render: (_: unknown, partition) => (partition.high - partition.low).toLocaleString(),
-                  },
-                  { title: 'Size', dataIndex: 'size', align: 'right', render: (size: number) => formatBytes(size) },
-                ]}
-              />
+                    },
+                    {
+                      title: 'In sync',
+                      dataIndex: 'isr',
+                      render: (isr: number[], partition) =>
+                        isr.length < partition.replicas.length ? (
+                          <Tag color="warning" icon={<WarningOutlined />}>
+                            {isr.join(', ') || 'none'}
+                          </Tag>
+                        ) : (
+                          isr.join(', ')
+                        ),
+                    },
+                    {
+                      title: 'First offset',
+                      dataIndex: 'low',
+                      align: 'right',
+                      render: (low: number) => low.toLocaleString(),
+                    },
+                    {
+                      title: 'Next offset',
+                      dataIndex: 'high',
+                      align: 'right',
+                      render: (high: number) => high.toLocaleString(),
+                    },
+                    {
+                      title: 'Messages ≈',
+                      align: 'right',
+                      render: (_: unknown, partition) => (partition.high - partition.low).toLocaleString(),
+                    },
+                    { title: 'Size', dataIndex: 'size', align: 'right', render: (size: number) => formatBytes(size) },
+                  ]}
+                />
+              </Space>
             ),
           },
           {
@@ -418,6 +492,21 @@ export function TopicPage() {
               refresh();
             })
           }
+        />
+      )}
+      {isMoving && (
+        <MoveReplicasModal
+          cluster={cluster}
+          topic={topic}
+          partitions={partitions}
+          onClose={() => {
+            setIsMoving(false);
+          }}
+          onMoved={() => {
+            setIsMoving(false);
+            void message.success('Replicas are moving');
+            refresh();
+          }}
         />
       )}
       {isGrowing && (

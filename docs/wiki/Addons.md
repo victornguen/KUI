@@ -1,5 +1,7 @@
 # Addons
 
+> New in v0.5.0.
+
 An addon is your own page in KUI's cluster menu: a directory with an `index.html` and its scripts, which KUI serves and shows in a frame next to its own pages. Use addons for tools that belong to your services rather than to Kafka, such as a request and reply client for a service that listens on a topic, a form that produces a message your team often needs, or a dashboard over your own topics. KUI already provides Kafka access, the login and the role checks, so an addon is only a front end.
 
 ![An example addon in the cluster menu](../images/addon-ping.png)

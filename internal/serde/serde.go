@@ -46,7 +46,7 @@ type Config struct {
 // Format is one format with its options.
 type Format struct {
 	// Type: string, int32, int64, uint32, uint64, double, uuid, hex, base64,
-	// msgpack, cbor, protobuf, protobuf-raw or avro.
+	// msgpack, cbor, protobuf, protobuf-raw, avro or http.
 	Type string `yaml:"type"`
 	// Protobuf: .proto files with their import paths, or a binary
 	// FileDescriptorSet (protoc -o, buf build -o), and the message's full name.
@@ -57,6 +57,9 @@ type Format struct {
 	// Avro: the schema, inline or from a file.
 	Schema     string `yaml:"schema"`
 	SchemaFile string `yaml:"schemaFile"`
+	// HTTP: a service that decodes (and, with Encode, encodes) for KUI.
+	URL    string `yaml:"url"`
+	Encode bool   `yaml:"encode"`
 }
 
 // Serde turns bytes into text or JSON and back.
@@ -162,6 +165,8 @@ func build(format Format) (Serde, error) {
 			return nil, fmt.Errorf("avro schema: %w", err)
 		}
 		return avroSerde{schema: parsed}, nil
+	case "http":
+		return newHTTPSerde(format.URL, format.Encode)
 	case "protobuf":
 		descriptor, err := loadMessage(format)
 		if err != nil {

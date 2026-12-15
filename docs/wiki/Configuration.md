@@ -7,7 +7,7 @@ listen: ":8080"
 
 clusters:
   - name: production
-    brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
+    brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]  # an item may hold several, comma separated: ["${KAFKA_BROKERS}"]
     readOnly: false            # true: no changes at all, everyone is a viewer here
     protectedTopics: ["schemas-*"]     # more topics nobody may change (see Topics and brokers)
     tls:

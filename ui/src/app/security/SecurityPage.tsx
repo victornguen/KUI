@@ -2,6 +2,7 @@ import { Tabs, Typography } from 'antd';
 import { useSearchParams } from 'react-router-dom';
 
 import { AclsTab } from './AclsTab';
+import { QuotasTab } from './QuotasTab';
 import { UsersTab } from './UsersTab';
 
 export function SecurityPage() {
@@ -17,6 +18,7 @@ export function SecurityPage() {
         items={[
           { key: 'acls', label: 'ACLs', children: <AclsTab /> },
           { key: 'users', label: 'SCRAM users', children: <UsersTab /> },
+          { key: 'quotas', label: 'Quotas', children: <QuotasTab /> },
         ]}
       />
     </>

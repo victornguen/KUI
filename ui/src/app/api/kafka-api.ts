@@ -23,6 +23,8 @@ import {
   pluginsSchema,
   producedSchema,
   scramUsersSchema,
+  quotasSchema,
+  type QuotaEntity,
   subjectSchema,
   subjectsSchema,
   topicDetailSchema,
@@ -133,6 +135,15 @@ export function alterTopicConfig(cluster: string, topic: string, set: Record<str
 
 export function setPartitions(cluster: string, topic: string, count: number) {
   return apiRequest(`${topicPath(cluster, topic)}/partitions`, done, { method: 'PUT', body: { count } });
+}
+
+/** Places each partition's replicas on the given brokers; the first leads. */
+export function moveReplicas(cluster: string, topic: string, replicas: Record<number, number[]>) {
+  return apiRequest(`${topicPath(cluster, topic)}/replicas`, done, { method: 'PUT', body: { replicas } });
+}
+
+export function cancelMoves(cluster: string, topic: string) {
+  return apiRequest(`${topicPath(cluster, topic)}/replicas/cancel`, done, { method: 'POST', body: {} });
 }
 
 export function purgeTopic(cluster: string, topic: string, partitions: number[] = []) {
@@ -260,6 +271,15 @@ export function setScramPassword(cluster: string, user: string, body: { mechanis
 
 export function deleteScramUser(cluster: string, user: string) {
   return apiRequest(`${securityPath(cluster)}/users/${enc(user)}`, done, { method: 'DELETE' });
+}
+
+export function fetchQuotas(cluster: string) {
+  return apiRequest(`${securityPath(cluster)}/quotas`, quotasSchema);
+}
+
+/** Sets the given limits of an entity; null removes a limit. */
+export function setQuota(cluster: string, entity: QuotaEntity[], values: Record<string, number | null>) {
+  return apiRequest(`${securityPath(cluster)}/quotas`, done, { method: 'PUT', body: { entity, values } });
 }
 
 /** Sampled metrics of the cluster; topic and group add their series. */

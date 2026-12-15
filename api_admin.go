@@ -19,6 +19,8 @@ func (a *api) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/v1/clusters/{cluster}/topics/{topic}/config", a.write(RoleAdmin, a.alterTopicConfig))
 	mux.HandleFunc("PUT /api/v1/clusters/{cluster}/topics/{topic}/partitions", a.write(RoleAdmin, a.setPartitions))
 	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/purge", a.write(RoleAdmin, a.purgeTopic))
+	mux.HandleFunc("PUT /api/v1/clusters/{cluster}/topics/{topic}/replicas", a.write(RoleAdmin, a.moveReplicas))
+	mux.HandleFunc("POST /api/v1/clusters/{cluster}/topics/{topic}/replicas/cancel", a.write(RoleAdmin, a.cancelMoves))
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/groups", a.listGroups)
 	mux.HandleFunc("GET /api/v1/clusters/{cluster}/groups/{group}", a.groupDetail)
 	mux.HandleFunc("POST /api/v1/clusters/{cluster}/groups/{group}/reset", a.write(RoleAdmin, a.resetOffsets))
@@ -90,6 +92,8 @@ type partitionItem struct {
 	Replicas []int32 `json:"replicas"`
 	ISR      []int32 `json:"isr"`
 	Size     int64   `json:"size"`
+	// Moving is set while a reassignment of the partition is in progress.
+	Moving *kafka.Move `json:"moving,omitempty"`
 }
 
 type topicItem struct {
@@ -164,7 +168,13 @@ func (a *api) topicDetail(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"topic": toTopicItem(detail.Topic), "configs": configItems(detail.Configs), "consumers": consumers})
+	item := toTopicItem(detail.Topic)
+	for index, partition := range item.Partitions {
+		if move, ok := detail.Moves[partition.ID]; ok {
+			item.Partitions[index].Moving = &move
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"topic": item, "configs": configItems(detail.Configs), "consumers": consumers})
 }
 
 func (a *api) createTopic(w http.ResponseWriter, r *http.Request) {
@@ -363,6 +373,31 @@ func (a *api) resetOffsets(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	if err := a.clusters.DeleteGroup(r.Context(), r.PathValue("cluster"), r.PathValue("group")); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// moveReplicas takes {"replicas": {"0": [1, 2], "1": [2, 3]}}: partition to
+// brokers, the first broker being the preferred leader.
+func (a *api) moveReplicas(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Replicas map[int32][]int32 `json:"replicas"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.clusters.MoveReplicas(r.Context(), r.PathValue("cluster"), r.PathValue("topic"), body.Replicas); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (a *api) cancelMoves(w http.ResponseWriter, r *http.Request) {
+	if err := a.clusters.CancelMoves(r.Context(), r.PathValue("cluster"), r.PathValue("topic")); err != nil {
 		a.fail(w, r, err)
 		return
 	}

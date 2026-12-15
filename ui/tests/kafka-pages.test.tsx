@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 import { App } from '@/app/App';
 import { AppProviders } from '@/app/AppProviders';
+import { spread } from '@/app/kafka/MoveReplicasModal';
 import type { CodeEditorProps } from '@/shared/ui/CodeEditor';
 
 // ACE needs a real browser; a textarea with the same props stands in for it.
@@ -154,6 +155,9 @@ const results: Record<string, unknown> = {
     ],
   },
   '/api/v1/clusters/prod/security/acls': { enabled: false, items: [] },
+  '/api/v1/clusters/local/security/quotas': {
+    items: [{ entity: [{ type: 'user', name: 'alice' }], values: { producer_byte_rate: 1048576 } }],
+  },
   '/api/v1/clusters/local/security/users': {
     items: [{ user: 'billing', mechanisms: [{ mechanism: 'SCRAM-SHA-512', iterations: 8192 }] }],
   },
@@ -673,5 +677,48 @@ describe('Kafka pages', { timeout: 30000 }, () => {
     const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
     expect(call?.[0]).toBe('/api/v1/clusters/local/security/users/billing');
     expect(JSON.parse(call?.[1]?.body as string)).toEqual({ mechanism: 'SCRAM-SHA-512', password: 'long-enough-1' });
+  });
+
+  it('changes a client quota', async () => {
+    const fetchMock = renderAt('/clusters/local/security?tab=quotas');
+
+    expect(await screen.findByText('user=alice')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /edit/i }));
+    fireEvent.change(await screen.findByLabelText('Fetch, bytes/s'), { target: { value: '2048' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true);
+    });
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(call?.[0]).toBe('/api/v1/clusters/local/security/quotas');
+    expect(JSON.parse(call?.[1]?.body as string)).toEqual({
+      entity: [{ type: 'user', name: 'alice' }],
+      values: { producer_byte_rate: 1048576, consumer_byte_rate: 2048 },
+    });
+  });
+
+  it('moves the replicas of a partition', async () => {
+    const fetchMock = renderAt('/clusters/local/topics/demo_topic?tab=partitions');
+
+    fireEvent.click(await screen.findByRole('button', { name: /move replicas/i }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await waitFor(() => {
+      expect(dialog.getByRole('button', { name: /spread over all brokers/i })).toBeEnabled();
+    });
+    fireEvent.click(dialog.getByRole('button', { name: /spread over all brokers/i }));
+    fireEvent.click(dialog.getByRole('button', { name: /move 1 partition/i }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true);
+    });
+    const call = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(call?.[0]).toBe('/api/v1/clusters/local/topics/demo_topic/replicas');
+    expect(JSON.parse(call?.[1]?.body as string)).toEqual({ replicas: { '0': [1] } });
+  });
+
+  it('spreads replicas round robin over the brokers', () => {
+    expect(spread([0, 1, 2], [3, 1, 2], 2)).toEqual({ 0: [1, 2], 1: [2, 3], 2: [3, 1] });
+    expect(spread([0], [1], 3)).toEqual({ 0: [1] });
   });
 });

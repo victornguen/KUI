@@ -168,6 +168,19 @@ envFrom: []
 extraVolumes: []
 extraVolumeMounts: []
 
+# More containers in the pod. initContainers run first, e.g. to copy addon
+# files from an image into an emptyDir that extraVolumes defines. Sidecars,
+# e.g. a decoder plugin that serdes reach at http://localhost:<port>.
+initContainers: []
+extraContainers: []
+#  - name: decoder
+#    image: registry.example.com/legacy-decoder:1.0
+#    ports: [{containerPort: 9090}]
+
+# More Kubernetes objects released with KUI, e.g. an Istio VirtualService or a
+# NetworkPolicy. Strings are rendered as templates.
+extraObjects: []
+
 service:
   type: ClusterIP
   port: 80

@@ -167,6 +167,8 @@ func cmpString(a, b string) int {
 type TopicDetail struct {
 	Topic
 	Configs []ConfigEntry
+	// Moves are the reassignments in progress, by partition.
+	Moves map[int32]Move
 }
 
 // TopicDetail describes one topic.
@@ -189,7 +191,7 @@ func (c *Clusters) TopicDetail(ctx context.Context, name, topic string) (TopicDe
 	if err != nil {
 		return TopicDetail{}, err
 	}
-	return TopicDetail{Topic: topics[0], Configs: entries}, nil
+	return TopicDetail{Topic: topics[0], Configs: entries, Moves: cluster.moves(ctx, topic, topics[0].Partitions)}, nil
 }
 
 // NewTopic is a topic to create. ReplicationFactor -1 uses the broker default.

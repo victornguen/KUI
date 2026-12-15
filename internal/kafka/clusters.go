@@ -45,7 +45,9 @@ const (
 
 // ClusterConfig is the connection to one cluster.
 type ClusterConfig struct {
-	Name    string      `yaml:"name"`
+	Name string `yaml:"name"`
+	// Brokers: an item may hold several, comma separated, as secret stores
+	// often keep them ("${BROKERS}").
 	Brokers []string    `yaml:"brokers"`
 	TLS     *TLSConfig  `yaml:"tls"`
 	SASL    *SASLConfig `yaml:"sasl"`
@@ -164,14 +166,28 @@ func New(masker *Masker, configs ...ClusterConfig) (*Clusters, error) {
 	return result, nil
 }
 
+// seedBrokers splits items that hold several brokers, comma separated.
+func seedBrokers(items []string) []string {
+	var brokers []string
+	for _, item := range items {
+		for broker := range strings.SplitSeq(item, ",") {
+			if broker = strings.TrimSpace(broker); broker != "" {
+				brokers = append(brokers, broker)
+			}
+		}
+	}
+	return brokers
+}
+
 func clientOptions(config ClusterConfig) ([]kgo.Opt, error) {
 	if config.Name == "" {
 		return nil, errors.New("name is required")
 	}
-	if len(config.Brokers) == 0 {
+	brokers := seedBrokers(config.Brokers)
+	if len(brokers) == 0 {
 		return nil, errors.New("brokers are required")
 	}
-	options := []kgo.Opt{kgo.SeedBrokers(config.Brokers...), kgo.ClientID(clientID)}
+	options := []kgo.Opt{kgo.SeedBrokers(brokers...), kgo.ClientID(clientID)}
 	if config.TLS != nil && config.TLS.Enabled {
 		tlsConfig, err := tlsconfig.Load(*config.TLS)
 		if err != nil {

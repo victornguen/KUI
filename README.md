@@ -1,22 +1,22 @@
 # KUI
 
-A fast web UI for Kafka: browse, search, tail and produce messages in JSON, Avro, Protobuf and more; watch throughput and consumer lag; manage topics, offsets, schemas, connectors, ksqlDB, ACLs and users. One small container (Go backend plus a React UI), login through OpenID Connect, LDAP or a login proxy, roles with an audit log, and a Helm chart.
+A fast web UI for Kafka: browse, search, tail and produce messages in JSON, Avro, Protobuf and more; watch throughput and consumer lag; manage topics, replicas, offsets, schemas, connectors, ksqlDB, ACLs, quotas and users. One small container (Go backend plus a React UI), login through OpenID Connect, LDAP or a login proxy, roles with an audit log, and a Helm chart.
 
 - **Topics** across any number of clusters, with partitions and approximate message counts.
 - **Messages** read from the end, the beginning, an offset or a point in time, without a consumer group and without committing offsets.
 - **Live tail:** new messages stream in as they arrive, filtered by the same search.
 - **Search** with a query language: `header.source=billing value.data.amount>100 -key:*`. It supports JSON paths, regular expressions, time ranges and AND/OR/NOT. Search from the end walks newest to oldest and stops once it has enough matches.
 - **Produce** messages in a VS Code-like editor (JSON, XML, text) to any partition, encoded with a Schema Registry subject or the topic's format; edit and resend a message, copy one to another topic byte for byte, or export results as JSON.
-- **Formats** without a registry, per topic: Protobuf from `.proto` files or descriptor sets, Avro from schema files, MessagePack, CBOR, numbers, UUIDs, hex and base64, decoded for reading and search and encoded for producing.
+- **Formats** without a registry, per topic: Protobuf from `.proto` files or descriptor sets, Avro from schema files, MessagePack, CBOR, numbers, UUIDs, hex and base64, decoded for reading and search and encoded for producing. Any other format through a decoder plugin: a small HTTP service in any language ([Message formats](docs/wiki/Message-formats.md)).
 - **Metrics** without JMX: messages per second per topic, lag per group over time, busiest topics and leader skew, plus an optional Prometheus endpoint.
 - **Consumer groups:** members, lag per partition, offset reset (earliest, latest, a time, an offset, or shift by N) and delete.
-- **Topics:** create with settings, edit settings, add partitions, purge messages, delete; partitions with leaders, replicas and in-sync replicas, sizes, and the groups consuming each topic.
+- **Topics:** create with settings, edit settings, add partitions, move replicas between brokers or change the replication factor (and cancel a move), purge messages, delete; partitions with leaders, replicas and in-sync replicas, sizes, and the groups consuming each topic.
 - **Brokers:** controller, racks, disk use, partition leadership and every broker setting; under-replicated and offline partitions at a glance.
 - **Schema Registry:** Avro, Protobuf and JSON Schema messages are decoded to JSON for viewing, searching and masking, and encoded when producing; browse subjects and versions, set compatibility, register and delete schemas.
 - **Kafka Connect:** connectors across Connect clusters with state and failed tasks, error traces, settings (secrets masked), create, pause, resume, restart and delete.
 - **ksqlDB:** streams, tables and persistent queries; an SQL editor for statements and pull or push queries (admins, after an operator opts in).
 - **Addons:** your own pages in the cluster menu, such as a request and reply client for a service behind a topic. They use KUI's API, login and roles, and can send the user's own OIDC token in a header ([Addons](docs/wiki/Addons.md)).
-- **Security:** ACLs (list, create, delete) and SCRAM users (create, change password, delete).
+- **Security:** ACLs (list, create, delete), SCRAM users (create, change password, delete) and client quotas (byte rates, request time, connection rates).
 - **Roles and audit:** viewer, producer and admin per cluster from login groups or emails; every change is logged with the user.
 - **Viewers** for JSON (as a tree, including JSON nested inside strings), XML, JWT and binary data (as a hex dump).
 - **Masking:** headers and JSON fields you choose are hidden everywhere: list, search, export. A JWT keeps its claims but loses its signature.
@@ -74,7 +74,7 @@ ingress:
   tls: [{ secretName: kui-tls, hosts: [kui.example.com] }]
 ```
 
-The chart stores the config in a Secret and generates a session secret that stays the same across upgrades. Mount TLS certificates with `extraVolumes` and `extraVolumeMounts`.
+The chart stores the config in a Secret and generates a session secret that stays the same across upgrades. Mount TLS certificates with `extraVolumes` and `extraVolumeMounts`. `initContainers` and `extraContainers` add containers to the pod (for example one that copies addon files, or a decoder plugin as a sidecar), and `extraObjects` adds objects such as an Istio VirtualService.
 
 ## Configuration
 

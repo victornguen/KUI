@@ -106,8 +106,10 @@ masking:
 # Key and value formats of topics outside the Schema Registry, for every
 # cluster (a cluster can have its own serdes list too, which comes first).
 # Types: string, int32, int64, uint32, uint64, double, uuid, hex, base64,
-# msgpack, cbor, protobuf, protobuf-raw, avro. Decoded for browsing and search,
-# encoded when producing (except protobuf-raw).
+# msgpack, cbor, protobuf, protobuf-raw, avro, and http for a format of your
+# own: KUI sends each key or value to a service you run (a plugin, e.g. a
+# sidecar). Decoded for browsing and search, encoded when producing (except
+# protobuf-raw, and http without encode: true).
 serdes:
   - topics: ["telemetry*"] # glob patterns
     key: {type: uuid}
@@ -118,6 +120,10 @@ serdes:
       message: demo.Reading
   - topics: [payments-avro]
     value: {type: avro, schemaFile: avro/payment.avsc}
+  - topics: ["legacy.*"]
+    # POST {url}/decode with the raw bytes answers text or JSON;
+    # POST {url}/encode with the text answers the bytes. See Message formats.
+    value: {type: http, url: "http://localhost:9090/legacy", encode: true}
 
 # Messages per second and consumer lag for the charts, sampled from Kafka
 # (no JMX needed).

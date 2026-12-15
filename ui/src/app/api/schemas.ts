@@ -64,6 +64,8 @@ const partitionSchema = z.object({
   replicas: list(z.number()),
   isr: list(z.number()),
   size: z.number().default(-1),
+  /** Set while a reassignment of the partition is in progress. */
+  moving: z.object({ adding: list(z.number()), removing: list(z.number()) }).optional(),
 });
 
 /** A key or value format set for the topic in the serdes config. */
@@ -262,6 +264,17 @@ export const scramUserSchema = z.object({
 });
 export type ScramUser = z.infer<typeof scramUserSchema>;
 export const scramUsersSchema = z.object({ items: list(scramUserSchema) }).transform((body) => body.items);
+
+/** One part of a quota's entity: a name, or the default of its type. */
+export const quotaEntitySchema = z.object({
+  type: z.enum(['user', 'client-id', 'ip']),
+  name: z.string().optional(),
+  default: z.boolean().optional(),
+});
+export type QuotaEntity = z.infer<typeof quotaEntitySchema>;
+export const quotaSchema = z.object({ entity: list(quotaEntitySchema), values: z.record(z.string(), z.number()) });
+export type Quota = z.infer<typeof quotaSchema>;
+export const quotasSchema = z.object({ items: list(quotaSchema) }).transform((body) => body.items);
 
 const seriesSchema = z.object({ name: z.string(), values: z.array(z.number()) });
 export type Series = z.infer<typeof seriesSchema>;
