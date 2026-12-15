@@ -68,8 +68,26 @@ func registerAddons(mux *http.ServeMux, addons []AddonConfig) {
 	}
 }
 
-func (a *api) listAddons(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"items": a.addons})
+// listAddons lists the addons on clusters the user may see, with their settings.
+func (a *api) listAddons(w http.ResponseWriter, r *http.Request) {
+	items := []AddonConfig{}
+	for _, addon := range a.addons {
+		clusters := addon.Clusters
+		if len(clusters) == 0 {
+			clusters = a.clusters.Names()
+		}
+		visible := []string{}
+		for _, cluster := range clusters {
+			if a.role(r, cluster) > RoleNone {
+				visible = append(visible, cluster)
+			}
+		}
+		if len(visible) > 0 {
+			addon.Clusters = visible
+			items = append(items, addon)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 var errNoLoginToken = errors.New("KUI keeps no login token for you: it needs OIDC login with auth.oidc.keepTokens, and a fresh sign-in after it was turned on")

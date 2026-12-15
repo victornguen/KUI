@@ -98,7 +98,7 @@ access:
     - role: viewer
       emailDomains: [contractor.example.com]
   # Instead of rules: a service of yours decides the roles (OIDC with keepTokens).
-  # KUI posts {"email","clusters"} with the user's access token, at login and every
+  # KUI posts {"clusters"} with the user's access token, at login and every
   # recheck, and expects {"roles": {"<cluster>" or "*": "none|viewer|producer|admin"}}.
   # plugin:
   #   url: http://access.internal:8080/kui/roles

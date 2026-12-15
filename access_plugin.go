@@ -14,10 +14,11 @@ import (
 )
 
 // AccessPluginConfig points at a service of yours that decides the roles.
-// KUI posts {"email", "clusters"} with the user's access token in
-// Authorization; the service checks the token itself and answers
-// {"roles": {"<cluster>" or "*": "none|viewer|producer|admin"}}. Clusters it
-// leaves out get access.defaultRole. Needs auth.oidc with keepTokens: KUI asks
+// KUI posts {"clusters"} with the user's access token in Authorization; the
+// service takes the user from the token, which it must verify, and answers
+// {"roles": {"<cluster>" or "*": "none|viewer|producer|admin"}}, also accepted
+// wrapped as {"result": {"roles": …}}. Clusters it leaves out get
+// access.defaultRole. Needs auth.oidc with keepTokens: KUI asks
 // again every recheck with a renewed token, so a revoked role ends within it.
 type AccessPluginConfig struct {
 	URL     string        `yaml:"url"`
@@ -49,8 +50,9 @@ func newAccessPlugin(config AccessPluginConfig) (*accessPlugin, error) {
 
 // roles asks the plugin for the user's role on every cluster. Any failure is an
 // error, so callers deny access rather than guess.
-func (p *accessPlugin) roles(ctx context.Context, token, email string, clusters []string, fallback Role) (map[string]string, error) {
-	body, _ := json.Marshal(map[string]any{"email": email, "clusters": clusters})
+func (p *accessPlugin) roles(ctx context.Context, token string, clusters []string, fallback Role) (map[string]string, error) {
+	// No user fields: the token is the only identity a plugin may trust.
+	body, _ := json.Marshal(map[string]any{"clusters": clusters})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -70,10 +72,19 @@ func (p *accessPlugin) roles(ctx context.Context, token, email string, clusters 
 		return nil, fmt.Errorf("access plugin answered %d: %.300s", response.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var answer struct {
-		Roles map[string]string `json:"roles"`
+		Roles  map[string]string `json:"roles"`
+		Result *struct {
+			Roles map[string]string `json:"roles"`
+		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		return nil, fmt.Errorf("access plugin: invalid answer: %w", err)
+	}
+	if answer.Roles == nil && answer.Result != nil {
+		answer.Roles = answer.Result.Roles
+	}
+	if answer.Roles == nil {
+		return nil, errors.New(`access plugin: the answer has no "roles"`)
 	}
 	result := make(map[string]string, len(clusters))
 	for _, cluster := range clusters {

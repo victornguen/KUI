@@ -249,8 +249,8 @@ func (a *auth) serveSignedIn(w http.ResponseWriter, r *http.Request, user sessio
 	}
 	if cluster, ok := strings.CutPrefix(r.URL.Path, "/api/v1/clusters/"); ok {
 		cluster, _, _ = strings.Cut(cluster, "/")
-		if name, err := url.PathUnescape(cluster); err == nil && a.role(r, name) == RoleNone {
-			deny(http.StatusForbidden, fmt.Sprintf("you have no access to cluster %q", name))
+		if name, err := url.PathUnescape(cluster); err != nil || a.role(r, name) == RoleNone {
+			deny(http.StatusForbidden, fmt.Sprintf("you have no access to cluster %q", cluster))
 			return
 		}
 	}
@@ -264,7 +264,7 @@ func (a *auth) recheck(w http.ResponseWriter, r *http.Request, user session) (se
 	if err != nil {
 		return user, err
 	}
-	roles, err := a.access.plugin.roles(r.Context(), token, user.Email, a.access.clusters, a.access.defaultRole)
+	roles, err := a.access.plugin.roles(r.Context(), token, a.access.clusters, a.access.defaultRole)
 	if err != nil {
 		return user, err
 	}
@@ -357,7 +357,7 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.access.plugin != nil {
-		roles, err := a.access.plugin.roles(r.Context(), token.AccessToken, user.Email, a.access.clusters, a.access.defaultRole)
+		roles, err := a.access.plugin.roles(r.Context(), token.AccessToken, a.access.clusters, a.access.defaultRole)
 		if err != nil {
 			a.logger.ErrorContext(r.Context(), "access plugin", slog.String("user", user.Email), slog.String("error", err.Error()))
 			http.Error(w, "checking your access failed, try again later", http.StatusServiceUnavailable)
@@ -409,7 +409,8 @@ func (a *auth) authorize(claims map[string]any) (session, bool) {
 }
 
 // role is what the request's user may do on the cluster. Without SSO everyone
-// has the default role, and so has a cluster added since the user signed in.
+// has the default role. A cluster added since the user signed in stays hidden
+// until the next login, or the next access plugin check.
 func (a *auth) role(r *http.Request, cluster string) Role {
 	if !a.enabled() {
 		return a.access.defaultRole
@@ -423,7 +424,7 @@ func (a *auth) role(r *http.Request, cluster string) Role {
 	case err == nil:
 		return role
 	case a.access != nil:
-		return a.access.defaultRole
+		return RoleNone
 	default:
 		return RoleViewer
 	}

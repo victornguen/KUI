@@ -123,7 +123,7 @@ access:
   #   emails: []
   #   emailDomains: []
   # Instead of rules: a service of yours decides the roles; needs sso.keepTokens.
-  # KUI posts {"email","clusters"} with the user's access token, at login and every
+  # KUI posts {"clusters"} with the user's access token, at login and every
   # recheck, and expects {"roles": {"<cluster>" or "*": "none|viewer|producer|admin"}}.
   # See the wiki page "Roles, audit and masking".
   # plugin:

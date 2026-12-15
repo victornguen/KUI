@@ -91,8 +91,11 @@ func newAccess(config AccessConfig, clusters []string, sso bool) (*access, error
 	}
 	for index, rule := range config.Rules {
 		role, err := parseRole(rule.Role)
-		if err != nil {
+		switch {
+		case err != nil:
 			return nil, fmt.Errorf("access.rules[%d].role: %w", index, err)
+		case role == RoleNone:
+			return nil, fmt.Errorf("access.rules[%d].role: a rule gives a role; keep users out with defaultRole none", index)
 		}
 		for _, pattern := range rule.Clusters {
 			if _, err := path.Match(pattern, ""); err != nil {

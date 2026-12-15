@@ -41,7 +41,10 @@ func TestAddons(t *testing.T) {
 	assert.ErrorContains(t, checkAddons(append(addons, addons...), []string{"dev"}), "twice")
 
 	mux := http.NewServeMux()
-	(&api{auth: &auth{}, addons: addons, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).register(mux)
+	clusters, err := kafka.New(nil, kafka.ClusterConfig{Name: "dev", Brokers: []string{"127.0.0.1:1"}})
+	require.NoError(t, err)
+	defer clusters.Close()
+	(&api{auth: &auth{access: &access{defaultRole: RoleViewer}}, clusters: clusters, addons: addons, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).register(mux)
 	registerAddons(mux, addons)
 	get := func(path string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()

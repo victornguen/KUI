@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -12,10 +13,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
+
+	"github.com/victornguen/KUI/internal/kafka"
 )
 
 func TestAccessPluginConfig(t *testing.T) {
-	_, err := newAccess(AccessConfig{DefaultRole: "none"}, nil, false)
+	_, err := newAccess(AccessConfig{Rules: []AccessRule{{Emails: []string{"a@b.c"}, Role: "none"}}}, nil, true)
+	require.ErrorContains(t, err, "defaultRole none", "a none rule would read as no match and give the default")
+	_, err = newAccess(AccessConfig{DefaultRole: "none"}, nil, false)
 	require.Error(t, err, "none needs a login")
 	_, err = newAccess(AccessConfig{Rules: []AccessRule{{Role: "admin"}}, Plugin: AccessPluginConfig{URL: "http://p"}}, nil, true)
 	require.Error(t, err, "rules or plugin")
@@ -33,13 +38,9 @@ func TestAccessPluginRoles(t *testing.T) {
 	answer, status := `{}`, http.StatusOK
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer token-1", r.Header.Get("Authorization"))
-		var body struct {
-			Email    string   `json:"email"`
-			Clusters []string `json:"clusters"`
-		}
+		var body map[string]any
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		assert.Equal(t, "a@b.c", body.Email)
-		assert.Equal(t, []string{"dev", "prod", "stage"}, body.Clusters)
+		assert.Equal(t, map[string]any{"clusters": []any{"dev", "prod", "stage"}}, body, "no user fields: the token is the identity")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(answer))
 	}))
@@ -47,7 +48,7 @@ func TestAccessPluginRoles(t *testing.T) {
 	plugin, err := newAccessPlugin(AccessPluginConfig{URL: server.URL})
 	require.NoError(t, err)
 	ask := func() (map[string]string, error) {
-		return plugin.roles(t.Context(), "token-1", "a@b.c", []string{"dev", "prod", "stage"}, RoleNone)
+		return plugin.roles(t.Context(), "token-1", []string{"dev", "prod", "stage"}, RoleNone)
 	}
 
 	answer = `{"roles": {"dev": "admin", "*": "viewer"}}`
@@ -59,6 +60,15 @@ func TestAccessPluginRoles(t *testing.T) {
 	roles, err = ask()
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"dev": "producer", "prod": "none", "stage": "none"}, roles, "left out: the default role")
+
+	answer = `{"result": {"roles": {"*": "admin"}}}`
+	roles, err = ask()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"dev": "admin", "prod": "admin", "stage": "admin"}, roles, "wrapped in result")
+
+	answer = `{"ok": true}`
+	_, err = ask()
+	require.ErrorContains(t, err, `no "roles"`)
 
 	answer = `{"roles": {"dev": "root"}}`
 	_, err = ask()
@@ -145,4 +155,28 @@ func TestAccessPluginRecheck(t *testing.T) {
 	a.config.KeepTokens = false
 	expired := serve("/api/v1/clusters", time.Now().Add(-2*time.Minute))
 	assert.Equal(t, http.StatusUnauthorized, expired.Code, "no token to ask with: sign in again")
+}
+
+func TestAccessNoneHidesClustersAndAddons(t *testing.T) {
+	a := testAuth(OIDCConfig{})
+	var err error
+	a.access, err = newAccess(AccessConfig{DefaultRole: "producer"}, []string{"dev", "prod", "new"}, true)
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session{Email: "a@b.c", Roles: map[string]string{"dev": "admin", "prod": "none"}}))
+	assert.Equal(t, RoleNone, a.role(r, "new"), "a cluster added after login stays hidden until the next check")
+
+	addons := []AddonConfig{{Name: "dev-only", Clusters: []string{"dev"}}, {Name: "prod-only", Clusters: []string{"prod"}}, {Name: "both", Clusters: []string{"prod", "dev"}}}
+	clusters, err := kafka.New(nil, kafka.ClusterConfig{Name: "dev", Brokers: []string{"127.0.0.1:1"}}, kafka.ClusterConfig{Name: "prod", Brokers: []string{"127.0.0.1:1"}})
+	require.NoError(t, err)
+	defer clusters.Close()
+	recorder := httptest.NewRecorder()
+	(&api{auth: a, clusters: clusters, addons: addons}).listAddons(recorder, r)
+	var listed struct {
+		Items []AddonConfig `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &listed))
+	require.Len(t, listed.Items, 2)
+	assert.Equal(t, "dev-only", listed.Items[0].Name)
+	assert.Equal(t, []string{"dev"}, listed.Items[1].Clusters, "only the clusters the user may see")
 }

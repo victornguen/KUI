@@ -17,7 +17,7 @@ access:
     - { role: producer, clusters: ["dev-*", "staging"], emailDomains: [example.com] }
 ```
 
-The default role is `producer`, so admin actions stay off until you opt in. `defaultRole: none` lets in only the users a rule or the access plugin gives a role (it needs a login). Roles are resolved at login. `readOnly: true` on a cluster makes everyone a viewer there. The UI hides what a role may not do, and the server refuses it.
+The default role is `producer`, so admin actions stay off until you opt in. `defaultRole: none` lets in only the users a rule or the access plugin gives a role (it needs a login); a rule cannot give `none`. Roles are resolved at login. `readOnly: true` on a cluster makes everyone a viewer there. The UI hides what a role may not do, and the server refuses it.
 
 Rules match OIDC emails and groups, LDAP groups (and the `mail` attribute with `trustEmail`), or the groups a login proxy passes: see [[Single sign-on]] and [[LDAP and proxy login]].
 
@@ -46,7 +46,7 @@ POST /kui/roles
 Authorization: Bearer <the user's OIDC access token>
 Content-Type: application/json
 
-{"email": "ada@example.com", "clusters": ["dev", "prod"]}
+{"clusters": ["dev", "prod"]}
 ```
 
 and expects:
@@ -55,10 +55,11 @@ and expects:
 {"roles": {"prod": "viewer", "*": "admin"}}
 ```
 
-A cluster takes its own entry, else `*`, else `defaultRole`. Roles are `none`, `viewer`, `producer` and `admin`; `readOnly` clusters still cap them at viewer.
+The same object wrapped as `{"result": {"roles": …}}` is also accepted, for services whose framework wraps every answer. A cluster takes its own entry, else `*`, else `defaultRole`. Roles are `none`, `viewer`, `producer` and `admin`; `readOnly` clusters still cap them at viewer.
 
-- **Check the token, not the body.** The plugin should validate the access token (signature and audience, or the IdP's userinfo endpoint) and read the user from it. The email in the body is for logging only.
+- **The token is the user.** The body names no user on purpose: the plugin must validate the access token (signature and audience, or the IdP's userinfo endpoint) and take the user from it.
 - **Failures deny.** If the plugin does not answer 200 within 5 seconds, the login fails, and a signed-in user's requests are refused until the next check succeeds. A user whose token can no longer be renewed is signed out.
+- **New clusters stay hidden until the next check.** A cluster added to KUI's config is not in a signed-in user's session yet; it appears after the next recheck, or the next login with rules.
 - **One source.** Set either `rules` or `plugin`. The plugin needs OIDC: LDAP and proxy logins have no token to send.
 
 
