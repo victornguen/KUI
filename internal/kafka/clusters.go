@@ -187,7 +187,9 @@ func clientOptions(config ClusterConfig) ([]kgo.Opt, error) {
 	if len(brokers) == 0 {
 		return nil, errors.New("brokers are required")
 	}
-	options := []kgo.Opt{kgo.SeedBrokers(brokers...), kgo.ClientID(clientID)}
+	// Produced batches go uncompressed: franz-go defaults to snappy, which consumers without a snappy
+	// library (aiokafka without cramjam, for one) cannot read, and a message typed in a UI gains nothing from it.
+	options := []kgo.Opt{kgo.SeedBrokers(brokers...), kgo.ClientID(clientID), kgo.ProducerBatchCompression(kgo.NoCompression())}
 	if config.TLS != nil && config.TLS.Enabled {
 		tlsConfig, err := tlsconfig.Load(*config.TLS)
 		if err != nil {

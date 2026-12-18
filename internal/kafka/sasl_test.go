@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 func TestOAuthBearer(t *testing.T) {
@@ -56,4 +57,14 @@ func TestMSKIAM(t *testing.T) {
 	assert.Contains(t, string(message), `"x-amz-credential":"AKIDEXAMPLE/`)
 	assert.Contains(t, string(message), `/eu-west-1/kafka-cluster/aws4_request"`)
 	assert.Contains(t, string(message), `"x-amz-security-token":"session"`)
+}
+
+func TestProducerSendsUncompressedBatches(t *testing.T) {
+	options, err := clientOptions(ClusterConfig{Name: "local", Brokers: []string{"localhost:9092"}})
+	require.NoError(t, err)
+	client, err := kgo.NewClient(options...)
+	require.NoError(t, err)
+	defer client.Close()
+	assert.Equal(t, []kgo.CompressionCodec{kgo.NoCompression()}, client.OptValue(kgo.ProducerBatchCompression),
+		"snappy, franz-go's default, is unreadable for consumers without a snappy library")
 }
